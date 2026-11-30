@@ -1,9 +1,19 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createHash } from 'crypto';
-import type { ICredentialDataDecryptedObject, IDataObject, IHttpRequestOptions, INode, INodeExecutionData, JsonObject } from 'n8n-workflow';
+import type {
+	ICredentialDataDecryptedObject,
+	IDataObject,
+	IExecuteFunctions,
+	IHttpRequestOptions,
+	INode,
+	INodeExecutionData,
+	JsonObject,
+} from 'n8n-workflow';
 import { NodeApiError } from 'n8n-workflow';
 import { EnterspeedContextGraph } from '../nodes/EnterspeedContextGraph/EnterspeedContextGraph.node';
 import {
+	INGEST_FORBIDDEN_DESCRIPTION,
+	INGEST_FORBIDDEN_MESSAGE,
 	MAX_REQUEST_BYTES,
 	MAX_THROTTLE_RETRIES,
 } from '../nodes/EnterspeedContextGraph/actions/entity/shared';
@@ -11,7 +21,9 @@ import { MAX_BODY_BYTES } from '../nodes/EnterspeedContextGraph/actions/shape/ge
 import {
 	DELIVERY_BUSY_MESSAGE,
 	MAX_RETRY_AFTER_MS,
+	contextGraphApiRequest,
 	deliveryRetryAfterMs,
+	httpFailure,
 	retryDelayMs,
 } from '../nodes/EnterspeedContextGraph/transport';
 import { EnterspeedContextGraphApi } from '../credentials/EnterspeedContextGraphApi.credentials';
@@ -79,8 +91,8 @@ const perRequest = (httpRequest: ReturnType<typeof vi.fn>) =>
 	httpRequest.mock.calls.map((c) => ndjsonLines(c[0] as IDataObject).map((l) => l.$id));
 
 /**
- * A failure as n8n hands it to the node: a NodeApiError, with the HTTP
- * error (status and headers) as its `cause`.
+ * A failed status as contextGraphApiRequest throws it: a NodeApiError, with
+ * the response (status and headers) as its `cause`.
  */
 const httpNode = { id: '1', name: 'HTTP', type: 'n8n-nodes-base.httpRequest', typeVersion: 1, position: [0, 0], parameters: {} } as INode;
 const n8nFailure = (status: number, headers: IDataObject = {}) =>
@@ -333,7 +345,7 @@ describe('EnterspeedContextGraph — Entity › Push', () => {
 	describe('failed requests', () => {
 		it.each([
 			[401, 'The API key was rejected by the Ingest URL.'],
-			[403, "The API key isn't allowed to write to this Context Graph."],
+			[403, INGEST_FORBIDDEN_MESSAGE],
 			[413, 'The Ingest URL refused the request as too large.'],
 			[429, 'The Ingest URL is still throttling requests after retrying. Try again later.'],
 			[500, 'The Ingest URL answered with status 500.'],
@@ -346,7 +358,7 @@ describe('EnterspeedContextGraph — Entity › Push', () => {
 
 		it.each([
 			[401, 'The API key was rejected by the Ingest URL.'],
-			[403, "The API key isn't allowed to write to this Context Graph."],
+			[403, INGEST_FORBIDDEN_MESSAGE],
 		])('keeps its own message for %i when n8n hands the failure over as a NodeApiError', async (status, message) => {
 			const httpRequest = vi.fn(async () => {
 				throw n8nFailure(status);
@@ -354,6 +366,19 @@ describe('EnterspeedContextGraph — Entity › Push', () => {
 			const error = (await push({ httpRequest }).catch((e: Error) => e)) as NodeApiError;
 			expect(error.message).toBe(message);
 			expect(error.httpCode).toBe(String(status));
+		});
+
+		it("says a 403 is a key without write scope or an address a deployed Ingest URL doesn't admit", async () => {
+			// A deployed Ingest URL that admits only listed addresses answers a
+			// bare 403 to any other before the key is read, as a key without
+			// Write scope does.
+			const httpRequest = vi.fn(async () => {
+				throw n8nFailure(403);
+			});
+			const error = (await push({ httpRequest }).catch((e: Error) => e)) as NodeApiError;
+			expect(error.message).toBe(INGEST_FORBIDDEN_MESSAGE);
+			expect(error.message).toContain("this n8n's address");
+			expect(error.description).toBe(INGEST_FORBIDDEN_DESCRIPTION);
 		});
 
 		it('fails with a clear message when the Ingest URL cannot be reached', async () => {
@@ -1142,7 +1167,7 @@ describe('EnterspeedContextGraph — Index › Query', () => {
 				!(p.displayOptions?.show?.operation as string[] | undefined)?.includes('get') &&
 				!(p.displayOptions?.show?.queryFrom as string[] | undefined)?.includes('builder'),
 		);
-		expect(shown.map((p) => p.name)).toEqual(['operation', 'queryFrom', 'queryNotice', 'query']);
+		expect(shown.map((p) => p.name)).toEqual(['operation', 'queryFrom', 'queryNotice', 'query', 'returnAll']);
 		// JSON stays the default, so existing workflows are unchanged.
 		expect(shown[1].default).toBe('json');
 		shown.splice(1, 1);
@@ -1311,6 +1336,204 @@ describe('EnterspeedContextGraph — Index › Query', () => {
 			expect(out.slice(firstSize).map((o) => o.json.id)).toEqual(
 				Array.from({ length: 40 - firstSize }, (_, i) => String(firstSize + i)),
 			);
+		});
+	});
+
+	describe('Return All (follows next as cursor, query-envelope contract)', () => {
+		const p = (n: number) => ({ ...product, $id: `ProductIndex:productId:p-${n}` });
+		const sent = (httpRequest: ReturnType<typeof vi.fn>) =>
+			httpRequest.mock.calls.map((c) => (c[0] as IDataObject).body as IDataObject[]);
+		/** Answers each query from its own list of pages, by cursor: page k carries next `${id}:${k + 1}` unless it is the last. */
+		const pagesFor = (pages: Record<string, IDataObject[][]>) =>
+			vi.fn(async (req: IDataObject) =>
+				(req.body as IDataObject[]).map((q, i) => {
+					const id = idOf(q, i);
+					const k = typeof q.cursor === 'string' ? Number(q.cursor.split(':')[1]) : 0;
+					const last = k === pages[id].length - 1;
+					return { ...envelope(id, pages[id][k], last ? null : `${id}:${k + 1}`), totalCount: 99 };
+				}),
+			);
+
+		it('is off by default and shown for JSON and the Builder', () => {
+			const returnAll = node.description.properties.find(
+				(prop) => prop.name === 'returnAll' && (prop.displayOptions?.show?.resource as string[]).includes('index'),
+			);
+			expect(returnAll?.type).toBe('boolean');
+			expect(returnAll?.default).toBe(false);
+			expect(returnAll?.displayOptions?.show?.queryFrom).toBeUndefined();
+		});
+
+		it('re-sends only the queries that still have a next, each with its id and cursor, and merges their pages', async () => {
+			const httpRequest = pagesFor({
+				'0': [[p(1)]],
+				'1': [[p(2)], [p(3)], [p(4)]],
+				own: [[p(5)], [p(6)]],
+			});
+			const ids = [undefined, undefined, 'own'];
+			const { out } = await query({
+				items: [{}, {}, {}],
+				params: { returnAll: true, query: (i: number) => ({ index: 'ProductIndex', limit: 1, id: ids[i] }) },
+				httpRequest,
+			});
+			expect(sent(httpRequest)).toEqual([
+				[
+					{ index: 'ProductIndex', limit: 1 },
+					{ index: 'ProductIndex', limit: 1 },
+					{ index: 'ProductIndex', limit: 1, id: 'own' },
+				],
+				[
+					{ index: 'ProductIndex', limit: 1, id: '1', cursor: '1:1' },
+					{ index: 'ProductIndex', limit: 1, id: 'own', cursor: 'own:1' },
+				],
+				[{ index: 'ProductIndex', limit: 1, id: '1', cursor: '1:2' }],
+			]);
+			expect(out).toEqual([
+				{ json: { ...envelope('0', [p(1)]), totalCount: 99 }, pairedItem: { item: 0 } },
+				{ json: { ...envelope('1', [p(2), p(3), p(4)]), totalCount: 99 }, pairedItem: { item: 1 } },
+				{ json: { ...envelope('own', [p(5), p(6)]), totalCount: 99 }, pairedItem: { item: 2 } },
+			]);
+		});
+
+		it("keeps the first page's other members, such as aggregations", async () => {
+			const aggregations = { byCategory: { buckets: [{ key: 'cat-headphones', count: 2 }] } };
+			let call = 0;
+			const httpRequest = vi.fn(async () =>
+				call++ === 0 ? [{ ...envelope('0', [p(1)], 'c1'), aggregations }] : [{ ...envelope('0', [p(2)]), aggregations: {} }],
+			);
+			const { out } = await query({ params: { returnAll: true }, httpRequest });
+			expect(out[0].json).toEqual({ ...envelope('0', [p(1), p(2)]), totalCount: 1, aggregations });
+		});
+
+		it('pages only the items that turn it on', async () => {
+			const httpRequest = pagesFor({ '0': [[p(1)], [p(2)]], '1': [[p(3)], [p(4)]] });
+			const createCtx = createContextGraphExecuteMock({
+				params: { resource: 'index', operation: 'query', query: '{"index":"ProductIndex"}' },
+				items: [{}, {}],
+				httpRequest,
+			});
+			const getNodeParameter = createCtx.getNodeParameter;
+			createCtx.getNodeParameter = ((name: string, i: number, fallback?: unknown) =>
+				name === 'returnAll' ? i === 1 : getNodeParameter(name, i, fallback)) as typeof createCtx.getNodeParameter;
+			const [out] = (await node.execute.call(createCtx)) as INodeExecutionData[][];
+			expect(out[0].json).toEqual({ ...envelope('0', [p(1)], '0:1'), totalCount: 99 });
+			expect(out[1].json.items).toEqual([p(3), p(4)]);
+			expect(sent(httpRequest)[1]).toEqual([{ index: 'ProductIndex', id: '1', cursor: '1:1' }]);
+		});
+
+		it('fails a query that sets page before sending, and still sends page 0', async () => {
+			const httpRequest = answerEach();
+			const { out } = await query({
+				items: [{}, {}],
+				params: { returnAll: true, query: (i: number) => ({ index: 'ProductIndex', page: i === 0 ? 2 : 0 }) },
+				httpRequest,
+				continueOnFail: true,
+			});
+			expect(out[0].json.error).toBe(
+				'Item 0: Query sets page, but Return All pages with the cursor. Remove page, or turn Return All off.',
+			);
+			expect(body(httpRequest)).toEqual([{ index: 'ProductIndex', page: 0 }]);
+			await expect(query({ params: { returnAll: true, query: { index: 'ProductIndex', page: 1 } } })).rejects.toThrow(
+				'Query sets page',
+			);
+		});
+
+		it('fails a semantic or hybrid query before sending: delivery never sets next on either', async () => {
+			// Delivery never sets next on a semantic or hybrid search (QueryExecutor), so following
+			// next would stop after page 1 and look complete (query-envelope contract, `next`).
+			const httpRequest = answerEach();
+			const { out } = await query({
+				items: [{}, {}, {}],
+				params: {
+					returnAll: true,
+					query: (i: number) => ({
+						index: 'ProductIndex',
+						search: { query: 'quiet headphones', mode: ['semantic', 'hybrid', 'text'][i] },
+					}),
+				},
+				httpRequest,
+				continueOnFail: true,
+			});
+			expect(out[0].json.error).toBe(
+				'Item 0: Query uses search mode "semantic", which the Delivery URL pages with page and never with next, so Return All would stop after the first page. Turn Return All off and send each page you want with page.',
+			);
+			expect(out[1].json.error).toBe(
+				'Item 1: Query uses search mode "hybrid", which the Delivery URL serves only one page of, with no next, so Return All would stop after it. Turn Return All off and raise limit (up to 100) instead.',
+			);
+			expect(body(httpRequest)).toEqual([{ index: 'ProductIndex', search: { query: 'quiet headphones', mode: 'text' } }]);
+			await expect(
+				query({ params: { returnAll: true, query: { index: 'ProductIndex', search: { query: 'q', mode: 'semantic' } } } }),
+			).rejects.toThrow('search mode "semantic"');
+		});
+
+		it('hides the Builder\'s Page and sends no page from it', async () => {
+			const page = node.description.properties.find((prop) => prop.name === 'page');
+			expect(page?.displayOptions?.hide?.returnAll).toEqual([true]);
+			const { httpRequest } = await query({
+				params: { returnAll: true, queryFrom: 'builder', builderIndex: 'ProductIndex', queryLimit: 20, page: 3 },
+			});
+			expect(body(httpRequest)).toEqual([{ index: 'ProductIndex', limit: 20 }]);
+		});
+
+		it('fails a query whose next repeats instead of looping', async () => {
+			const httpRequest = vi.fn(async () => [envelope('0', [p(1)], 'same')]);
+			await expect(query({ params: { returnAll: true }, httpRequest })).rejects.toThrow(
+				'Item 0: the Delivery URL returned the same next cursor twice for this query, so Return All stopped instead of looping.',
+			);
+			expect(httpRequest).toHaveBeenCalledTimes(2);
+			// The query's own cursor counts as sent.
+			const own = vi.fn(async () => [envelope('0', [p(1)], 'mine')]);
+			const { out } = await query({
+				params: { returnAll: true, query: { index: 'ProductIndex', cursor: 'mine' } },
+				httpRequest: own,
+				continueOnFail: true,
+			});
+			expect(own).toHaveBeenCalledTimes(1);
+			expect(String(out[0].json.error)).toContain('same next cursor twice');
+		});
+
+		it('fails only the queries in a failed later round, as a failed first request does', async () => {
+			let call = 0;
+			const pages = pagesFor({ '0': [[p(1)]], '1': [[p(2)], [p(3)]] });
+			const httpRequest = vi.fn(async (req: IDataObject) => {
+				if (call++ === 1) {
+					throw Object.assign(new NodeApiError(httpNode, { httpCode: '400' }), {
+						cause: { response: { status: 400, data: { message: 'Bad cursor.' } } },
+					});
+				}
+				return pages(req);
+			});
+			const { out } = await query({ items: [{}, {}], params: { returnAll: true }, httpRequest, continueOnFail: true });
+			expect(out).toEqual([
+				{ json: { ...envelope('0', [p(1)]), totalCount: 99 }, pairedItem: { item: 0 } },
+				{ json: { error: 'Bad cursor.' }, pairedItem: { item: 1 } },
+			]);
+			call = 0;
+			await expect(query({ items: [{}, {}], params: { returnAll: true }, httpRequest })).rejects.toThrow('Bad cursor.');
+		});
+
+		it('fails a query a later round answers nothing for', async () => {
+			let call = 0;
+			const httpRequest = vi.fn(async () => (call++ === 0 ? [envelope('0', [p(1)], 'c1')] : []));
+			const { out } = await query({ params: { returnAll: true }, httpRequest, continueOnFail: true });
+			expect(out[0].json.error).toBe('Item 0: the Delivery URL returned no result for this query.');
+		});
+
+		it('splits a later round under 30 KiB too, with every query by its id', async () => {
+			const padded = (i: number) => ({ index: 'ProductIndex', args: { pad: 'x'.repeat(1000), n: i } });
+			const pages = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [String(i), [[p(i)], [p(100 + i)]]]));
+			const httpRequest = pagesFor(pages);
+			const { out } = await query({
+				items: Array.from({ length: 40 }, () => ({})),
+				params: { returnAll: true, query: padded },
+				httpRequest,
+			});
+			const bodies = sent(httpRequest);
+			expect(bodies.length).toBe(4);
+			for (const b of bodies) expect(new TextEncoder().encode(JSON.stringify(b)).length).toBeLessThanOrEqual(30 * 1024);
+			const later = bodies.slice(2).flat();
+			expect(later.map((q) => q.id)).toEqual(Array.from({ length: 40 }, (_, i) => String(i)));
+			expect(later.every((q) => q.cursor === `${q.id}:1`)).toBe(true);
+			expect(out.map((o) => o.json.items)).toEqual(Array.from({ length: 40 }, (_, i) => [p(i), p(100 + i)]));
 		});
 	});
 
@@ -1846,11 +2069,273 @@ describe('EnterspeedContextGraph — Representation › Get, resuming a partial 
 });
 
 /**
+ * If-None-Match and Include Response Headers (sc-13417 in delivery's
+ * RepresentationEndpoints): a complete 200 to a fresh GET carries a weak
+ * ETag, and a matching If-None-Match is answered 304 with the same headers
+ * and no body. n8n's request helper fails a 304 like any status outside 2xx,
+ * with the response as the failure's cause.
+ */
+describe('EnterspeedContextGraph — Representation › Get, revalidating with an ETag', () => {
+	const etag = 'W/"5f0c3e"';
+	const page = { product: { sku: 'p1' }, $metadata: { product: { $state: 'fresh' } } };
+	const full = (body: unknown, statusCode = 200, headers: IDataObject = {}) => ({ body, statusCode, statusMessage: 'OK', headers });
+	const tagged = full(page, 200, {
+		etag,
+		'cache-control': 'public, max-age=0, must-revalidate',
+		vary: 'Accept-Encoding',
+		'cache-tag': 'graph:p1',
+		'x-delivery-resolved': '1',
+		'content-type': 'application/json; charset=utf-8',
+	});
+	const notModified = (headers: IDataObject = { etag, 'cache-control': 'public, max-age=0, must-revalidate' }) =>
+		Object.assign(new NodeApiError(httpNode, { httpCode: '304' }), { cause: { response: { status: 304, headers, data: '' } } });
+
+	async function read(params: Record<string, unknown>, httpRequest: ReturnType<typeof vi.fn>, continueOnFail = false) {
+		sleep.mockClear();
+		const ctx = createContextGraphExecuteMock({
+			params: { resource: 'representation', operation: 'get', route: '/products/p1', ...params },
+			items: [{}],
+			httpRequest,
+			continueOnFail,
+		});
+		const [out] = (await node.execute.call(ctx)) as INodeExecutionData[][];
+		return out;
+	}
+	const sent = (httpRequest: ReturnType<typeof vi.fn>, call = 0) => httpRequest.mock.calls[call][0] as IDataObject;
+	const sentHeader = (httpRequest: ReturnType<typeof vi.fn>, name: string, call = 0) =>
+		(sent(httpRequest, call).headers as IDataObject | undefined)?.[name];
+
+	it('defaults both fields to off, and sends and outputs exactly what it did before', async () => {
+		expect(node.description.properties.find((p) => p.name === 'ifNoneMatch')?.default).toBe('');
+		expect(node.description.properties.find((p) => p.name === 'includeResponseHeaders')?.default).toBe(false);
+		const httpRequest = vi.fn(async () => page);
+		const out = await read({}, httpRequest);
+		// Every request is read in full (contextGraphApiRequest); the output is the body.
+		expect(sent(httpRequest)).toEqual({
+			method: 'GET',
+			url: 'http://localhost:5200/v1/1.0.0/products/p1',
+			json: true,
+			returnFullResponse: true,
+			headers: { 'X-Api-Key': 'cg-key' },
+		});
+		expect(out).toEqual([{ json: page, pairedItem: { item: 0 } }]);
+	});
+
+	it('sends If-None-Match as given and reads the full response', async () => {
+		const httpRequest = vi.fn(async () => tagged);
+		const out = await read({ ifNoneMatch: `${etag}, "other"` }, httpRequest);
+		expect(sentHeader(httpRequest, 'If-None-Match')).toBe(`${etag}, "other"`);
+		// A changed representation: without headers, the body as before.
+		expect(out).toEqual([{ json: page, pairedItem: { item: 0 } }]);
+	});
+
+	it.each(['', '   '])('sends no If-None-Match when it is %j', async (ifNoneMatch) => {
+		const httpRequest = vi.fn(async () => page);
+		const out = await read({ ifNoneMatch }, httpRequest);
+		expect(sentHeader(httpRequest, 'If-None-Match')).toBeUndefined();
+		expect(out[0].json).toEqual(page);
+	});
+
+	it('with Include Response Headers, outputs { status, headers, body } with the ETag and the cache headers only', async () => {
+		const httpRequest = vi.fn(async () => tagged);
+		const out = await read({ includeResponseHeaders: true }, httpRequest);
+		expect(sentHeader(httpRequest, 'If-None-Match')).toBeUndefined();
+		expect(out).toEqual([
+			{
+				json: {
+					status: 200,
+					headers: { 'Cache-Tag': 'graph:p1', ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate', Vary: 'Accept-Encoding' },
+					body: page,
+				},
+				pairedItem: { item: 0 },
+			},
+		]);
+	});
+
+	it('a 304 with headers comes out as { status: 304, headers, body: null }', async () => {
+		const httpRequest = vi.fn().mockRejectedValue(notModified());
+		const out = await read({ ifNoneMatch: etag, includeResponseHeaders: true }, httpRequest);
+		expect(httpRequest).toHaveBeenCalledTimes(1);
+		expect(out).toEqual([
+			{
+				json: { status: 304, headers: { ETag: etag, 'Cache-Control': 'public, max-age=0, must-revalidate' }, body: null },
+				pairedItem: { item: 0 },
+			},
+		]);
+	});
+
+	it('a 304 without headers comes out as { notModified: true }', async () => {
+		const out = await read({ ifNoneMatch: etag }, vi.fn().mockRejectedValue(notModified()));
+		expect(out).toEqual([{ json: { notModified: true }, pairedItem: { item: 0 } }]);
+	});
+
+	it('a 304 that answers a retried 503 still counts as not modified', async () => {
+		const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+		try {
+			const busy = Object.assign(new NodeApiError(httpNode, { httpCode: '503' }), {
+				cause: { response: { status: 503, headers: { 'retry-after': '1' } } },
+			});
+			const httpRequest = vi.fn().mockRejectedValueOnce(busy).mockRejectedValueOnce(notModified());
+			const out = await read({ ifNoneMatch: etag }, httpRequest);
+			expect(httpRequest).toHaveBeenCalledTimes(2);
+			expect(sentHeader(httpRequest, 'If-None-Match', 1)).toBe(etag);
+			expect(out[0].json).toEqual({ notModified: true });
+		} finally {
+			random.mockRestore();
+		}
+	});
+
+	it('a 304 to a read that sent no If-None-Match fails the item, as any unexpected status does', async () => {
+		await expect(read({ includeResponseHeaders: true }, vi.fn().mockRejectedValue(notModified()))).rejects.toThrow(
+			'The Delivery URL answered with status 304.',
+		);
+	});
+
+	it('a partial answer carries no ETag, and the node adds none', async () => {
+		const partialPage = { product: null, $metadata: { product: { $state: 'pending', $timeoutMs: 100 } } };
+		const httpRequest = vi.fn(async () => full(partialPage, 207, { 'cache-control': 'private, no-store' }));
+		const out = await read({ ifNoneMatch: etag, includeResponseHeaders: true }, httpRequest);
+		expect(out[0].json).toEqual({ status: 207, headers: { 'Cache-Control': 'private, no-store' }, body: partialPage });
+	});
+
+	it('with Resume Partial Answers, sends If-None-Match only on the first read and outputs the last response\'s headers', async () => {
+		const first = {
+			product: { sku: 'p1' },
+			price: null,
+			$metadata: { product: { $state: 'fresh' }, price: { $state: 'deferred' }, $resume: 'token-1' },
+		};
+		const round = { price: { amount: 129 }, $metadata: { price: { $state: 'fresh' } } };
+		const httpRequest = vi
+			.fn()
+			.mockResolvedValueOnce(full(first, 207, { 'cache-control': 'private, no-store' }))
+			.mockResolvedValueOnce(full(round, 200, { 'cache-control': 'private, no-store', vary: 'X-Resume' }));
+		const out = await read({ ifNoneMatch: etag, includeResponseHeaders: true, resumePartial: true }, httpRequest);
+		expect(httpRequest).toHaveBeenCalledTimes(2);
+		expect(sentHeader(httpRequest, 'If-None-Match', 0)).toBe(etag);
+		expect(sentHeader(httpRequest, 'If-None-Match', 1)).toBeUndefined();
+		expect(sentHeader(httpRequest, 'X-Resume', 1)).toBe('token-1');
+		expect(out[0].json).toEqual({
+			status: 200,
+			headers: { 'Cache-Control': 'private, no-store', Vary: 'X-Resume' },
+			body: {
+				product: { sku: 'p1' },
+				price: { amount: 129 },
+				$metadata: { product: { $state: 'fresh' }, price: { $state: 'fresh' } },
+			},
+		});
+	});
+
+	it('with Resume Partial Answers, a complete tagged first answer is output as it is, with its ETag', async () => {
+		const httpRequest = vi.fn(async () => tagged);
+		const out = await read({ includeResponseHeaders: true, resumePartial: true }, httpRequest);
+		expect(httpRequest).toHaveBeenCalledTimes(1);
+		expect((out[0].json.headers as IDataObject).ETag).toBe(etag);
+	});
+
+	it('after a refused checkpoint, outputs the fresh read\'s own status and ETag, and sends no If-None-Match on it', async () => {
+		const first = {
+			product: { sku: 'p1' },
+			price: null,
+			$metadata: { product: { $state: 'fresh' }, price: { $state: 'deferred' }, $resume: 'token-1' },
+		};
+		const expired = Object.assign(new NodeApiError(httpNode, { httpCode: '410' }), {
+			cause: { response: { status: 410, headers: { 'www-authenticate': 'X-Resume error="checkpoint_expired"' } } },
+		});
+		const httpRequest = vi
+			.fn()
+			.mockResolvedValueOnce(full(first, 207, { 'cache-control': 'private, no-store' }))
+			.mockRejectedValueOnce(expired)
+			.mockResolvedValueOnce(tagged);
+		const out = await read({ ifNoneMatch: '"stale"', includeResponseHeaders: true, resumePartial: true }, httpRequest);
+		expect(httpRequest).toHaveBeenCalledTimes(3);
+		expect(sentHeader(httpRequest, 'If-None-Match', 2)).toBeUndefined();
+		expect(sentHeader(httpRequest, 'X-Resume', 2)).toBeUndefined();
+		expect(out[0].json).toMatchObject({ status: 200, headers: { ETag: etag }, body: page });
+	});
+
+	it('an error carries no ETag: with Continue On Fail it is output as before', async () => {
+		const httpRequest = vi.fn().mockRejectedValue(n8nError(404, { message: 'Required slot "product" could not be resolved.' }));
+		const out = await read({ ifNoneMatch: etag, includeResponseHeaders: true }, httpRequest, true);
+		expect(out).toEqual([
+			{ json: { route: '/products/p1', error: 'Required slot "product" could not be resolved.' }, pairedItem: { item: 0 } },
+		]);
+	});
+
+	it('sends If-None-Match alongside a schema request\'s own headers', async () => {
+		const httpRequest = vi.fn(async () => tagged);
+		await read(
+			{
+				routeFrom: 'schema',
+				representation: 'ProductPage',
+				representationRoute: '/products/{productId}',
+				'context.value': { 'path:productId': 'p1', 'header:market': 'dk' },
+				'context.schema': [{ id: 'path:productId', required: true }, { id: 'header:market' }],
+				ifNoneMatch: etag,
+			},
+			httpRequest,
+		);
+		expect(sent(httpRequest).url).toBe('http://localhost:5200/v1/1.0.0/products/p1');
+		expect(sentHeader(httpRequest, 'If-None-Match')).toBe(etag);
+		expect(sentHeader(httpRequest, 'X-Delivery-market')).toBe('dk');
+	});
+});
+
+/**
  * delivery/ADR-025 Decision 3: a read Delivery can't serve right now is
  * answered 503 + Retry-After + X-Delivery-Retry-After-Ms. Every Delivery read
  * waits that long plus a jitter and sends the same request once more, as
  * Delivery's own clients do.
  */
+/**
+ * n8n's own request helper, when it fails a request, throws a NodeApiError
+ * that keeps only the status code: its `cause` and `errorResponse` are
+ * undefined (n8n 2.27), so neither the body nor the headers reach the node.
+ * contextGraphApiRequest therefore never lets it fail a request: it asks for
+ * the full response with `ignoreHttpStatusErrors` and fails a status outside
+ * 2xx itself. These tests give it a helper that answers as n8n then does.
+ */
+describe('EnterspeedContextGraph — contextGraphApiRequest', () => {
+	const call = (answer: unknown, options: IHttpRequestOptions = { method: 'GET', url: 'http://localhost:5200/x', json: true }) => {
+		const helper = vi.fn(async (...args: [string, IHttpRequestOptions]) => {
+			void args;
+			if (answer instanceof Error) throw answer;
+			return answer;
+		});
+		const ctx = {
+			getNode: () => ({ name: 'Enterspeed Context Graph' }),
+			helpers: { httpRequestWithAuthentication: helper },
+		} as unknown as IExecuteFunctions;
+		return { result: contextGraphApiRequest.call(ctx, options), helper };
+	};
+
+	it('asks n8n for the full response and never to fail the request itself', async () => {
+		const { result, helper } = call({ statusCode: 200, headers: {}, body: { ok: true } });
+		await result;
+		expect(helper.mock.calls[0][0]).toBe('enterspeedContextGraphApi');
+		expect(helper.mock.calls[0][1]).toMatchObject({ ignoreHttpStatusErrors: true, returnFullResponse: true });
+	});
+
+	it('answers a 2xx with the body, or with the full response when that was asked for', async () => {
+		const full = { statusCode: 207, headers: { etag: 'W/"1"' }, body: { a: 1 } };
+		expect(await call(full).result).toEqual({ a: 1 });
+		expect(await call(full, { method: 'GET', url: 'http://localhost:5200/x', returnFullResponse: true }).result).toBe(full);
+	});
+
+	it.each([304, 404, 503])('fails a %i as a NodeApiError that keeps its status, body and headers', async (status) => {
+		const headers = { 'retry-after': '1', etag: 'W/"1"' };
+		const body = { title: 'Service Unavailable', detail: 'Shed.' };
+		const error = await call({ statusCode: status, headers, body }).result.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(NodeApiError);
+		expect((error as NodeApiError).httpCode).toBe(String(status));
+		expect(httpFailure(error)).toEqual({ status, data: body, headers });
+	});
+
+	it('passes on a failure with no answer at all as n8n threw it', async () => {
+		const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+		await expect(call(refused).result).rejects.toBe(refused);
+	});
+});
+
 describe('EnterspeedContextGraph — a busy Delivery (503, delivery/ADR-025 D3)', () => {
 	const busy = (headers: IDataObject = { 'Retry-After': '1', 'X-Delivery-Retry-After-Ms': '1000' }, data?: unknown) =>
 		Object.assign(new NodeApiError(httpNode, { httpCode: '503' }), { cause: { response: { status: 503, headers, data } } });
@@ -2186,6 +2671,13 @@ describe('EnterspeedContextGraphApi credential', () => {
 	it('gives a clear message for a rejected key and an unknown manifest version', () => {
 		const codes = (credential.test.rules ?? []).map((r) => r.type === 'responseCode' && r.properties.value);
 		expect(codes).toEqual([401, 404]);
+	});
+
+	it("says a deployed Context Graph takes the manifest's ID, the dev-server its version", () => {
+		expect(field('manifestVersion')?.description).toContain("On a deployed Context Graph it is the manifest's ID");
+		expect(field('manifestVersion')?.description).toContain('On the SDK dev-server it is the version');
+		const notFound = (credential.test.rules ?? []).find((r) => r.type === 'responseCode' && r.properties.value === 404);
+		expect(notFound?.properties.message).toContain("a deployed Context Graph takes the manifest's ID");
 	});
 
 	it('does not reuse the Core credential name', () => {
@@ -2668,13 +3160,33 @@ describe('EnterspeedContextGraph — Artifact › Get, Get Many, Get Lines', () 
 		it.each(ops)('%s names a missing key (401) and a key without write scope (403)', async (_, params) => {
 			for (const [status, message] of [
 				[401, 'The API key was rejected by the Ingest URL.'],
-				[403, "The API key isn't allowed to write to this Context Graph."],
+				[403, INGEST_FORBIDDEN_MESSAGE],
 			] as const) {
 				const httpRequest = vi.fn(async () => {
 					throw n8nFailure(status);
 				});
 				await expect(run({ params, httpRequest })).rejects.toMatchObject({ message, httpCode: String(status) });
 			}
+		});
+
+		it.each(ops)("%s gives a bare 403 the description that names a deployed Ingest URL's address list", async (_, params) => {
+			const httpRequest = vi.fn(async () => {
+				throw n8nFailure(403);
+			});
+			await expect(run({ params, httpRequest })).rejects.toMatchObject({
+				message: INGEST_FORBIDDEN_MESSAGE,
+				description: INGEST_FORBIDDEN_DESCRIPTION,
+			});
+		});
+
+		it.each(ops)("%s keeps a 403 problem's own title and detail", async (_, params) => {
+			const httpRequest = vi.fn(async () => {
+				throw refusal(403, 'policy-forbids', 'The access policy forbids this.', 'The key may never write to pim.');
+			});
+			await expect(run({ params, httpRequest })).rejects.toMatchObject({
+				message: 'The access policy forbids this. (policy-forbids)',
+				description: 'The key may never write to pim.',
+			});
 		});
 
 		it('with Continue On Fail, outputs { source, id, error, description } and goes on with the next item', async () => {

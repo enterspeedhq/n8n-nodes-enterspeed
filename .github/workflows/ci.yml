@@ -39,6 +39,34 @@ jobs:
       - name: Test
         run: npm test
 
+  # The checks n8n runs before it verifies a community node: its scanner lints
+  # the sources and the files `npm publish` would put in the package. The npm
+  # provenance and attested-source checks need a published version, so they
+  # run when n8n scans a release.
+  scan:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js 24.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        run: npm run build
+
+      - name: n8n community package scan
+        run: npm run scan
+
+      - name: Package contents
+        run: npm pack --dry-run
+
   e2e:
     runs-on: ubuntu-latest
     needs: build
@@ -66,10 +94,18 @@ jobs:
           timeout 120 bash -c 'until curl -sf http://localhost:5678/healthz; do sleep 2; done'
 
       - name: Create credential and import workflows
+        id: setup
         env:
           ENTERSPEED_SOURCE_API_KEY: ${{ secrets.ENTERSPEED_SOURCE_API_KEY }}
           ENTERSPEED_ENVIRONMENT_API_KEY: ${{ secrets.ENTERSPEED_ENVIRONMENT_API_KEY }}
           N8N_CONTAINER: n8n-nodes-enterspeed-n8n-1
+          # The templates, plus the Context Graph end-to-end checks' own workflows.
+          N8N_WORKFLOW_DIRS: workflows/templates,e2e/workflows
+          # The Context Graph credential as for a deployed graph: Ingest on a
+          # host of its own, and a key per service (test values, not secrets).
+          CONTEXT_GRAPH_INGEST_URL: http://host.docker.internal:5201
+          CONTEXT_GRAPH_INGEST_API_KEY: e2e-ingest-key
+          CONTEXT_GRAPH_DELIVERY_API_KEY: e2e-delivery-key
         run: node scripts/setup.mjs
 
       - name: Execute workflow
@@ -82,6 +118,37 @@ jobs:
           N8N_CONTAINER: n8n-nodes-enterspeed-n8n-1
           N8N_WORKFLOW_NAME: 'Bulk Save and Delete'
         run: node scripts/execute-workflow.mjs
+
+      # The SDK dev-server needs Node 26. Its native dependency (better-sqlite3)
+      # downloads a prebuilt binary in its install script, which e2e/package.json
+      # allows; the package's own install above skips scripts.
+      # Runs even when the Enterspeed Core workflow above fails (its demo
+      # tenant is outside this repo), as long as the workflows were imported.
+      - name: Use Node.js 26.x for the dev-server
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.x'
+
+      - name: Install the dev-server
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: e2e
+        run: npm install --no-package-lock
+
+      # An empty graph on the dev-server, behind Ingest, Delivery and storage
+      # hosts laid out as a deployed graph's; the round-trip template uploads an
+      # export and reads it back, a malformed line must fail the run with the
+      # graph's reason, Delivery's 304 and 503 go through n8n's real errors, and
+      # a rejected key or an unlisted address fails the run with a clear message.
+      # Then the enrichment template runs from the dev-server's signed webhook,
+      # with a stand-in chat model (no real model, no key).
+      - name: Context Graph end to end
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          N8N_CONTAINER: n8n-nodes-enterspeed-n8n-1
+          CONTEXT_GRAPH_INGEST_API_KEY: e2e-ingest-key
+          CONTEXT_GRAPH_DELIVERY_API_KEY: e2e-delivery-key
+        run: node e2e/context-graph.mjs
 
       - name: Stop n8n
         if: always()

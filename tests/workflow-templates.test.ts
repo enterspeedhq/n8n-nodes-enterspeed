@@ -4,9 +4,10 @@ import { join } from 'path';
 import { runInNewContext } from 'vm';
 import { MAX_BULK_ENTITIES } from '../nodes/Enterspeed/actions/entity/shared';
 
-// The example templates, and the test workflows that need more than n8n (workflows/fixtures).
+// The example templates, the test workflows that need more than n8n (workflows/fixtures),
+// and the Context Graph end-to-end checks' own workflows, which setup.mjs imports the same way.
 const TEMPLATES_DIR = join(__dirname, '../workflows/templates');
-const WORKFLOW_DIRS = [TEMPLATES_DIR, join(__dirname, '../workflows/fixtures')];
+const WORKFLOW_DIRS = [TEMPLATES_DIR, join(__dirname, '../workflows/fixtures'), join(__dirname, '../e2e/workflows')];
 // Templates reference credentials via placeholders like
 // __ENTERSPEED_CREDENTIAL_ID__ or __CONTENTFUL_CREDENTIAL_ID__. Discovering
 // them by pattern (rather than an enumerated list) means a template can

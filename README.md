@@ -17,6 +17,7 @@ Or in n8n: **Settings → Community Nodes → Install** and enter `@enterspeed/n
 | **Enterspeed Core** | action | Ingest, Delivery, Query and Routes operations | Enterspeed Core API |
 | **Enterspeed Core Webhook Trigger** | trigger (push) | Starts a workflow when a view is deployed or removed | Enterspeed Core API |
 | **Enterspeed Context Graph** | action | Pushes records into a Context Graph; reads its shapes, index documents, representations and schema; queries its indexes | Enterspeed Context Graph API |
+| **Enterspeed Context Graph Trigger** | trigger (push) | Starts a workflow when Context Graph content changes, one item per changed entry | Enterspeed Context Graph Webhook API |
 
 The Core nodes and the Context Graph node talk to different products and never share a credential.
 
@@ -94,11 +95,11 @@ Create an **Enterspeed Context Graph API** credential with:
 | Ingest API Key | Sent as the `X-Api-Key` header only on requests under the Ingest URL |
 | Delivery URL | Reads. No default, as for the Ingest URL |
 | Delivery API Key | Sent as the `X-Api-Key` header only on requests under the Delivery URL (reads and the credential test). Any other host gets no key |
-| Manifest Version | The `{manifest}` segment of every Delivery route (default `1.0.0`). For a schema published with the SDK this is the manifest's id, a content hash, not its version label. |
+| Manifest Version | The `{manifest}` segment of every Delivery route (default `1.0.0`, the dev-server's). On a deployed Context Graph this is the manifest's ID, the 64-character hash `enterspeed-graph publish` prints, not its version label. |
 
 Ingest and Delivery are separate services, and each checks its own key. The node picks the key by where the request goes: a request under the Ingest URL gets the Ingest API Key, one under the Delivery URL the Delivery API Key, and any other host no key at all.
 
-Testing the credential reads `GET {Delivery URL}/schema/msd/v1/{Manifest Version}` with the Delivery API Key. It fails with a clear message if the URL can't be reached, the Delivery API Key is rejected (401) or the manifest version isn't hosted (404). It doesn't check the Ingest API Key; a wrong one shows on the first Push as a 401.
+Testing the credential reads `GET {Delivery URL}/schema/msd/v1/{Manifest Version}` with the Delivery API Key. It fails with a clear message if the URL can't be reached, the Delivery API Key is rejected (401) or the manifest isn't hosted (404). It doesn't check the Ingest API Key; a wrong one shows on the first Push or Upload as a 401.
 
 ### Operations
 
@@ -112,12 +113,12 @@ Testing the credential reads `GET {Delivery URL}/schema/msd/v1/{Manifest Version
 | [Entity › Push Many](#entity--push-and-push-many) | `POST {Ingest URL}/v1/entities` | One item holding a list, one request |
 | [Shape › Get](#shape--get-and-get-many) | `GET {Delivery URL}/shapes/v1/{Manifest Version}/{key}` | One key per item |
 | [Shape › Get Many](#shape--get-and-get-many) | `POST {Delivery URL}/shapes/v1/{Manifest Version}` | One item holding a list of keys, one request |
-| [Index › Query](#index--query) | `POST {Delivery URL}/query/v1/{Manifest Version}` | One query per item, all in one request (several only past the 32 KiB request limit) |
+| [Index › Query](#index--query) | `POST {Delivery URL}/query/v1/{Manifest Version}` | One query per item, all in one request (several only past the 32 KiB request limit); Return All follows `next` |
 | [Index › Get](#index--get) | `GET {Delivery URL}/query/v1/{Manifest Version}/{Index Name}/{Document ID}` | One document per item |
 | [Representation › Get](#representation--get) | `GET {Delivery URL}/v1/{Manifest Version}{Route}` | One route per item |
 | [Schema › Get](#schema--get) | `GET {Delivery URL}/schema/{Kind}/v1/{Manifest Version}[/{Prefix}]` | Once per run |
 
-Every operation outputs the Context Graph's answer exactly as it was returned; the node never reshapes records on the way in or answers on the way out. With *Continue On Fail*, a failed item comes out with `error` and, when there is one, `description`, next to what identifies it (its key, route, query or record).
+Every operation outputs the Context Graph's answer exactly as it was returned; the node never reshapes records on the way in or answers on the way out. The one exception is opt-in: Representation › Get's *Include Response Headers* wraps the answer as `{ status, headers, body }`, and a `304` to its *If-None-Match* comes out as a stand-in, since it has no body. With *Continue On Fail*, a failed item comes out with `error` and, when there is one, `description`, next to what identifies it (its key, route, query or record).
 
 ### Artifact › Upload
 
@@ -151,7 +152,7 @@ Read what became of an upload, with the Ingest API Key. The node doesn't wait fo
 - **Get** reads one artifact per item (*Source*, *Artifact ID*, which defaults to the item's `id`, so it follows an Upload directly) and outputs it as returned: `state`, and once committed its `drain` (counts by outcome), `deletions`, and the first page of `lines` with `nextAfter`.
 - **Get Many** lists a source's artifacts, newest reservation first, one item per artifact as returned. *State* keeps only artifacts in that state (`reserved`, `committed`, `superseded`, `draining`, `drained`, `failed`, `expired`). *Return All* follows `nextCursor`, sending the same state each time; otherwise up to *Limit* (1–200, default 50). A listing never carries the signed upload URL, nor lines.
 - **Get Lines** outputs each record of one artifact that didn't land (refused, failed or unparseable) as its own item, `{ number, outcome, type, id, reason }` as returned. *Return All* follows `nextAfter` to the end; otherwise it stops at *Limit*. The Context Graph pages 1,000 at a time; that isn't a setting. An artifact not committed yet has no lines and outputs nothing.
-- **Errors:** an *Artifact ID* that isn't a GUID fails the item before anything is sent. An unknown source or artifact fails the item as *not-found*, an invalid state or cursor as *invalid-listing*, a missing or rejected key as `401`, a key without write scope, or one whose scope leaves the source out, as `403`. With *Continue On Fail* it comes out as `{ source, id?, error, description? }`.
+- **Errors:** an *Artifact ID* that isn't a GUID fails the item before anything is sent. An unknown source or artifact fails the item as *not-found*, an invalid state or cursor as *invalid-listing*, a missing or rejected key as `401`, a key without write scope, or one whose scope leaves the source out, as `403`. A `403` without a reason also names the other cause on a deployed Context Graph: an Ingest URL that doesn't admit n8n's address. With *Continue On Fail* it comes out as `{ source, id?, error, description? }`.
 
 ### Entity › Push and Push Many
 
@@ -196,7 +197,7 @@ return $input.all().map(({ json }) => ({
 - **Not for a complete export.** A source's full export goes in with [Artifact › Upload](#artifact--upload).
 - **Request size:** Push Many splits a list into more requests only to stay under the Context Graph's request limit (32 MiB; the node closes a request before 29,000,000 bytes); a single record too large for one request is reported as failed. Push Many fails an item whose *Records* isn't a list.
 - **Throttling:** when the Context Graph is busy it refuses a request with `429` and a `Retry-After` in seconds, and nothing is written. The node waits that long and resends the refused request, up to 3 times (nothing was written when it was refused). If it's still refused, or asked to wait more than five minutes, the run fails.
-- **Errors:** a rejected key (401), a key without write access (403), a request that's too large (413), continued throttling (429) or an unreachable Ingest URL fails the run with a message saying which.
+- **Errors:** a rejected key (401), a key without write access or an address the Ingest URL doesn't admit (403), a request that's too large (413), continued throttling (429) or an unreachable Ingest URL fails the run with a message saying which.
 
 ### Shape › Get and Get Many
 
@@ -215,7 +216,7 @@ Finds documents in an **index** the schema declares, with filters, sorting and p
 | Query From | How |
 |---|---|
 | **JSON** (default) | The *Query* field takes the query as a JSON object, sent as written. It starts with a working example to edit. |
-| **Builder** | Pick the *Index* from the schema (see [Fields filled from the schema](#fields-filled-from-the-schema)), then add *Search* text, *Filters* (field, operator, value) and *Sort* (field, Ascending/Descending, sent as `direction` `asc`/`desc`), with *Results Per Page* (1 to 100, the Context Graph's maximum), *Page* and an optional *Query ID*. |
+| **Builder** | Pick the *Index* from the schema (see [Fields filled from the schema](#fields-filled-from-the-schema)), then add *Search* text, *Filters* (field, operator, value) and *Sort* (field, Ascending/Descending, sent as `direction` `asc`/`desc`), with *Results Per Page* (1 to 100, the Context Graph's maximum), *Page* (hidden under *Return All*) and an optional *Query ID*. |
 
 In the Builder, the field lists show only the fields the chosen index can filter on, and the operators the schema lists. *Sort* offers only the fields the schema lists as sortable for the index, as delivery refuses a sort on any other field; when the index lists none, the list says *This index lists no sortable fields*. Filters are all combined with `and`; for `or` or nesting, use JSON. A value is sent as the field's type: a number for a numeric field, `true`/`false` for a boolean one, text otherwise. For `in`, separate the values with commas. Aggregations, `cursor` and `args` are JSON-only.
 
@@ -252,7 +253,8 @@ Operators: `equals`, `notEquals`, `greaterThan`, `greaterThanOrEquals`, `lessTha
 
 - **Output:** each input item is one query. All items' queries are sent in one request, or in several when they'd pass the Context Graph's 32 KiB request limit, and each item gets back its result exactly as returned: `{ id, index, items, totalCount, next }`. A query that matches nothing returns `items: []`; it doesn't fail.
 - **Ids:** a query's `id` is its own, else its position among the queries sent. When the queries are split, the node sends that position as the query's `id`, so each result still finds its item. Two queries in one run can't share an id: in one request the Context Graph rejects it with its own message, and in a split run the node refuses it before sending; either way every query fails. A single query over the limit fails before anything is sent.
-- **Paging:** `totalCount` counts all matches. For the next page, raise `page`, or set `cursor` to the previous result's `next`, e.g. `"cursor": "{{ $json.next }}"`. The local dev-server hands out no cursors (`next` is always `null`), so use `page` there.
+- **Paging:** `totalCount` counts all matches. For the next page, raise `page`, or set `cursor` to the previous result's `next`, e.g. `"cursor": "{{ $json.next }}"`. A full page has a `next` even when it holds the last matches; the page after it is then empty, with `next: null`. A `semantic` or `hybrid` query never has a `next`: a `semantic` one pages with `page` (only its first page on an index with more than one semantic field), and a `hybrid` one serves only its first page.
+- **Return All** (off by default) fetches every page: the node sends each query again with `cursor` set to its last `next` until `next` is `null`, in rounds that hold only the queries still going, each with its `id`, split at the request limit the same way. Each item still gets one result: its first page's `id`, `index`, `totalCount` (and any `aggregations`), with every page's matches in `items` and `next: null`. *Results Per Page* or `limit` sets the size of each page, not a total. A query that sets `page` (other than 0) fails before sending, as `page` and `cursor` are two ways of paging; a query's own `cursor` is where it starts. So does a `semantic` or `hybrid` query, which never has a `next`, so Return All would stop after the first page and look complete. Turn Return All off for those: page a `semantic` query with `page`, and raise `limit` (up to 100) for a `hybrid` one, which has only one page. If the Context Graph hands back a `next` it has already been sent for that query, the query fails rather than loop. A failed round fails the queries in it, with *Continue On Fail* as for the first request; queries that already finished keep their result.
 - **Errors:** an invalid query, such as a filter on a field the index doesn't allow, fails with the Context Graph's own message. The Context Graph then rejects the whole request, so with *Continue On Fail* every query in it comes out with `error`. When search can't answer, the Context Graph answers `503` and the node retries once (see *Common errors*); if it still can't, the request fails as busy, with the Context Graph's own reason, e.g. *Search could not answer this batch…*, as the description. A `500` means a retry would fail the same way, and fails with the Context Graph's own message.
 - **With an AI Agent:** the node can be an agent's tool. Click ✨ on *Query* to let the model write the query; it reads the field's description, which states the format above. Tell the agent which indexes and fields exist, in its prompt or the `$fromAI` description, or give it the output of *Schema › Get*.
 
@@ -292,6 +294,18 @@ With **Schema**, *Context* lists each route placeholder first (`productId (path)
 - **What a round resolves:** a round also sends no policy header, so the Context Graph tries to resolve every open slot, query slots included. A slot it still can't finish stays open, and at *Max Rounds* the item is output as it stands.
 - **The merge:** a resume round answers only the slots that were open; each replaces its slot and its `$metadata` entry. `$metadata.$changedAt` is the newest across rounds.
 - **A refused checkpoint** (`401` *invalid_checkpoint*, `410` *checkpoint_expired*, or `409` for another manifest or route) is answered once by reading the route again without it; that fresh answer replaces the rounds so far. Refused a second time, the item fails. A `404` on a resume round fails the item, as on the first read.
+
+**Skipping unchanged representations.** A complete answer (status `200`) carries a weak `ETag`. Keep it, send it back on the next run, and an unchanged representation answers `304 Not Modified` with no body, so a scheduled workflow processes only what changed. Both fields are off by default, and then the output is as described above.
+
+| Field | What it does |
+|---|---|
+| *If-None-Match* | An expression for the ETag kept from the last run, e.g. `{{ $json.etag }}`, sent as the `If-None-Match` header (a comma-separated list or `*` also works). Empty sends nothing. |
+| *Include Response Headers* | Outputs each item as `{ status, headers, body }`, where `headers` holds whichever of `ETag`, `Cache-Control`, `Cache-Tag` and `Vary` the Context Graph sent: the shape the Context Graph MCP server's `includeHeaders` returns. |
+
+- **Not modified:** a `304` succeeds. With *Include Response Headers* it comes out as `{ status: 304, headers, body: null }`, otherwise as `{ notModified: true }`. Drop those items with an **IF** node.
+- **No ETag, no `304`:** a partial answer, a resume round and an error carry no `ETag`, and the node doesn't add one. With *Continue On Fail* a failed item keeps its `{ route, error }` shape, without `status` or `headers`. With *Resume Partial Answers*, *If-None-Match* goes only on the first read of the route, and `status` and `headers` are those of the last response read.
+- **Keeping the ETag between runs** is the workflow's job: store `headers.ETag` per route in an n8n **Data Table**, and read it back before Representation › Get. Workflow static data isn't saved by manual runs.
+- **Store the tag from the server you read.** Each deployed Context Graph keys its tags, and the dev-server's never match a deployed one's.
 
 ### Schema › Get
 
@@ -334,23 +348,110 @@ Several Context Graph fields can be filled from the manifest's schema instead of
 
 ---
 
+## Against a deployed Context Graph
+
+A workflow that runs against the dev-server runs against a deployed Context Graph unchanged; only the credential differs.
+
+| Field | On a deployed Context Graph |
+|---|---|
+| Ingest URL, Delivery URL | Each service's own `https` address. They are different hosts, so each key goes only to its own service |
+| Ingest API Key | A write key scoped to the source's alias. It writes Entity › Push and, for a snapshot source, Artifact › Upload |
+| Delivery API Key | A key with read access to the environment |
+| Manifest Version | The manifest's ID, the 64-character hash `enterspeed-graph publish` prints, not its version label. A new publish is a new ID: point the credential at it when you move to the new schema |
+
+What else differs from the dev-server:
+
+- **Ingest can admit only listed addresses.** If the address n8n sends from isn't listed, every Ingest request fails with `403`, and the error says so. Delivery checks only the key.
+- **The upload goes to storage, not to the Ingest URL.** The reservation answers a signed URL on the Context Graph's storage (Azure Blob Storage) and the header it needs. n8n must be able to reach that host. The node sends the file there with exactly those headers and a fixed length, and no API key.
+- **Only a snapshot source takes uploads.** A push source refuses one (*push-source*).
+- **Nothing is processed at once.** A pushed record is accepted before it is processed, and an upload drains after the commit, in minutes or hours. Read again later; the round-trip template waits for the drain.
+- **Limits.** A write request over 32 MiB is refused (Push Many splits a list well below it). Too many writes at once are refused with `429` and `Retry-After`, which the node waits out and resends, up to 3 times. A Delivery read the service can't answer right now is a `503` with `Retry-After`, which the node retries once.
+
+The credential test checks only the Delivery URL, the Delivery API Key and the manifest. A wrong Ingest API Key, or an address Ingest doesn't admit, shows on the first Push or Upload.
+
+---
+
+## Enterspeed Context Graph Trigger
+
+Starts a workflow when a model commit changes content in the Context Graph. **The webhook carries the event, never the data**: each run gets one item per changed entry, and a workflow that needs the content reads it with the Context Graph node (Shape › Get, Index › Get or Query, Representation › Get).
+
+### Credential
+
+Each webhook subscription has its own signing secret, so the trigger has its own **Enterspeed Context Graph Webhook API** credential, one per subscription:
+
+| Field | Used for |
+|---|---|
+| Signing Secret | The subscription's secret, `whsec_` followed by base64, exactly as it was issued (or as the dev-server printed it). Every delivery's signature is checked with it |
+| Receiver Header Name / Value | Optional. When the subscription carries a receiver credential (e.g. `X-Api-Key`), a delivery without that header and value is rejected |
+
+Nothing in it is sent anywhere. Testing the credential only checks that the secret is well-formed (at least 24 key bytes) and that a header name has a value.
+
+### Setting it up
+
+1. Add the trigger and its credential.
+2. Copy the node's URL. The **test URL** (`/webhook-test/…`) listens only while you click *Listen for test event* in the editor. The **production URL** (`/webhook/…`) listens once the workflow is published (activated); that is the one the webhook subscription in Enterspeed takes.
+3. Register the URL as a webhook subscription and put its signing secret in the credential. Registration is manual; the node never registers itself.
+
+### What a run gets
+
+Every delivery is checked before anything else (Standard Webhooks, over the exact bytes received):
+
+- A delivery whose `webhook-signature` doesn't verify, whose `webhook-timestamp` is more than five minutes from now, or that lacks the receiver header is answered `401` and starts no run.
+- During a secret rotation the Context Graph signs with both the new and the old secret; the delivery passes when either verifies, so you can switch the credential to the new secret at any time in the overlap.
+- A verified delivery is answered `200` at once, before the workflow runs, so a slow workflow never makes the sender retry.
+
+The run gets one item per changed entry:
+
+```json
+{ "key": "1.0.0:shape:ProductCard:productId:p-1", "hash": "583f…", "action": "upserted", "type": "model-changed", "environmentId": "…", "deliveryId": "…" }
+```
+
+| Field | Meaning |
+|---|---|
+| `key` | The changed entry's tag key, `{manifestId}:{kind}:{key}` (`shape`, `index`, `index-set`, `index-bucket`) |
+| `hash` | An opaque token for the entry's content, compared only for equality; `null` for a removal or a set |
+| `action` | `upserted` (written or rewritten: read it again) or `deleted` (gone: drop it) |
+| `type` | The event's type: `model-changed` today. Types added later come through too |
+| `environmentId`, `deliveryId` | The environment, and the delivery's identity, the same on every retry of one delivery |
+
+*Event Types* starts the workflow only for the types chosen; any other type is acknowledged and starts nothing. Left empty, every type starts it, including ones added later. Properties the node doesn't know, on an entry or on the envelope, are passed through on each item.
+
+**Dropping redeliveries.** A delivery the sender retries comes again with the same `deliveryId`. To process each entry once, add a **Remove Duplicates** node after the trigger with *Remove Items Processed in Previous Executions* and *Value to Dedupe On* `{{ $json.deliveryId }}:{{ $json.key }}`. Use the pair, not `deliveryId` alone: every entry of a delivery shares its `deliveryId`. The node remembers 10,000 values by default and an envelope can hold up to 1,000 entries, so raise its *History Size* if a retry can come after many busy deliveries (the sender retries for up to a day).
+
+
+### Enriching changed records without a loop
+
+The [enrich changed products](workflows/templates/Context-Graph-Enrich-Changed-Products.json) template reacts to a product change, reads the product with Shape › Get, asks a chat model for a description and pushes it back into the graph with Entity › Push, one product at a time. A read, model call or write that fails for one entry, or a record the graph refuses, goes to *Entries that weren't enriched* with the entry's key and the error; the other entries are still written, and the run doesn't fail. It drops redeliveries on `deliveryId` and `key`, as above, so a retried delivery doesn't enrich twice.
+
+**One manifest at a time.** Publishing a manifest announces every entry under it, so a publish sends the whole catalogue through the trigger, and while the old and new manifest run side by side each product comes once per manifest. The template keeps only the entries under the manifest its *Enterspeed Context Graph account* credential reads: *Read the manifest* reads the schema with Schema › Get, and *Only this workflow's manifest* keeps a key whose first segment equals the schema's `manifestVersion`. Shape › Get reads that same manifest, so the filter moves when you change the credential's *Manifest Version*, together with the rest of the workflow, and an overlap doesn't enrich twice.
+
+**Deleted products.** The filter keeps only `upserted` entries, so a deleted product's `ProductEnrichment` record stays. A `deleted` `ProductCard` entry comes only from the product itself being deleted, as retiring a manifest announces nothing to webhooks, so a workflow that removes the enrichment there can do so safely, even if it runs once per running manifest.
+
+**Why the enrichment goes to its own source.** Every write to the graph that changes something sends the webhook again, so a workflow that writes what it reacts to starts itself forever. The envelope can't stop that: it says which entries changed, never who changed them, so the workflow can't recognise its own writes from the event. What it can recognise is *what* changed. The template writes to a separate source (`enrichment`) whose model and shape (`ProductEnrichment`) nothing else reads, and filters the trigger's items to upserted `ProductCard` entries. Its own write changes only `ProductEnrichment` entries, so the run that write starts ends at the filter and writes nothing. One edit gives one enriched record and no further writes.
+
+The guard holds because a model has one root and no joins: `ProductCard` is built from the product's own source and can't read the enrichment source, so the enrichment's write never changes it. The two meet in a representation, which composes them when it is read and sends no webhook. Keep it that way: if you filter on a shape of the enrichment's own model, its write changes the entry it reacts to, and the loop is back. On a deployed graph a webhook subscription can also take a filter of key prefixes, which leave out the manifest id (e.g. `{"prefixes": ["shape:ProductCard"]}`), so the enrichment's deliveries aren't sent at all; the template's filter stays, as it also covers the dev-server, which has no subscription filter.
+
+**Running it.** The template needs three credentials: *Enterspeed Context Graph account*, *Enterspeed Context Graph webhook* (the subscription's signing secret) and *OpenAI account*. Against the dev-server or a deployed graph only these change. For a real model, put your API key in *OpenAI account* with Base URL `https://api.openai.com/v1` (any OpenAI-compatible endpoint works through its Base URL), or swap the *Chat model* node for another provider's. CI runs the template in Docker n8n against the dev-server with a stand-in model that answers chat completions with a fixed sentence (CONTRIBUTING.md).
+---
+
 ## Against the local dev-server
 
 The Tonevik demo runs against the Context Graph SDK's local dev-server.
 
 - **Credential:** set both URLs to the dev-server's address. From the Docker n8n in this repo that's `http://host.docker.internal:5200`, not `localhost`. The dev-server accepts any key, so put anything in both key fields; the credential test there checks only the URL and manifest version.
-- **`scripts/setup.mjs`** creates the credential from `CONTEXT_GRAPH_INGEST_URL`, `CONTEXT_GRAPH_DELIVERY_URL`, `CONTEXT_GRAPH_INGEST_API_KEY`, `CONTEXT_GRAPH_DELIVERY_API_KEY` and `CONTEXT_GRAPH_MANIFEST_VERSION`, with dev-server defaults.
+- **`scripts/setup.mjs`** creates the credential from `CONTEXT_GRAPH_INGEST_URL`, `CONTEXT_GRAPH_DELIVERY_URL`, `CONTEXT_GRAPH_INGEST_API_KEY`, `CONTEXT_GRAPH_DELIVERY_API_KEY` and `CONTEXT_GRAPH_MANIFEST_VERSION`, with dev-server defaults. It also creates the trigger's *Enterspeed Context Graph webhook* credential from `CONTEXT_GRAPH_WEBHOOK_SECRET` (a random secret when it is first created, kept on later runs; start the dev-server with the same one in `webhookSecret`) and an *OpenAI account* credential from `OPENAI_API_KEY` and `OPENAI_BASE_URL` (by default the e2e's stand-in model on `:5600`; kept on later runs unless one of them is set).
 
 Where the dev-server differs from a deployed Context Graph:
 
 | Area | Dev-server | Use instead |
 |---|---|---|
 | Index › Get | Not served (404) | Index › Query |
-| Query paging | No cursors (`next` is always `null`) | `page` |
+| Query paging | Run from the Context Graph SDK's `master`, both tiers hand out a real `next`, as delivery does. `@enterspeed/dev-server@0.2.0-alpha.3` and earlier answer `next: null` on the default in-memory tier, so Return All reads one page there | `page`, on those versions |
 | Text filtering | Exact and in memory, not like Elasticsearch | Expect some queries to match differently in production |
 | API keys | Not checked | — |
 | Processing | A pushed record is processed at once, so a read straight after a push sees it | On a deployed graph, read again if it isn't there yet |
 | Partial representations | Only for a slot the server's `budgetCut` option names. Tonevik's representations are never partial | Start a dev-server with `budgetCut` to try Resume Partial Answers (the test workflow `workflows/fixtures/Context-Graph-Resume-Partial-Answers.json` says how) |
+| Context Graph Trigger | Started with `webhookUrl` (the trigger's URL; from the dev-server on the host to Docker n8n that's `http://localhost:5678/webhook/…`), `webhookSecret` and, optionally, `webhookHeader`, the dev-server posts the same signed envelope after each ingest that changes something. Without `webhookSecret` it signs with its data directory's dev key, printed at startup; put that in the credential. `environmentId` is all zeros, and the hashes are its own | A secret of your own in `webhookSecret`, never one the platform issued |
 | Entity › Push, Artifact | The node sends ingest's `/v1` routes. `@enterspeed/dev-server@0.2.0-alpha.3`, the current published `alpha`, still serves only the unversioned ones and answers `404`, so use the next alpha, or run the dev-server from the Context Graph SDK's `master` (the Tonevik demo does). `latest` (0.2.0-alpha.0) has no upload. A source takes uploads only when the server declares it a snapshot source (`createDevServer(schema, { sources: { pim: { mode: "snapshot" } } })`); Tonevik declares none. The file drains at commit, so `state` is `drained` at once, and Get, Get Many and Get Lines read it straight after. An unknown source lists as empty rather than `not-found`. No size limit, URL expiry or key check, and the upload URL names no headers. It signs the upload URL with the request's host, so `host.docker.internal` works from Docker n8n | — |
 
 ---
@@ -361,7 +462,6 @@ The Context Graph serves these; the node doesn't use them yet.
 
 - **Releasing or discarding held deletions**, and reading a source's mirror status.
 - **Uploading in blocks.** Artifact › Upload sends the file in one request, so a failed transfer starts again.
-- **Following `next` automatically** (Return All) on Index › Query. Use `page` or `cursor` yourself.
 
 ## Not included (deliberately)
 
@@ -380,7 +480,26 @@ npm run lint    # the rules n8n's verification scanner runs
 npm test        # vitest
 ```
 
-For local end-to-end runs in Docker n8n, see [CONTRIBUTING.md](CONTRIBUTING.md). How the package is built is in [ARCHITECTURE.md](ARCHITECTURE.md); conventions and rules for contributors and coding agents are in [AGENTS.md](AGENTS.md).
+For local end-to-end runs in Docker n8n, including the Context Graph round trip CI runs against the dev-server laid out as a deployed Context Graph, see [CONTRIBUTING.md](CONTRIBUTING.md). How the package is built is in [ARCHITECTURE.md](ARCHITECTURE.md); conventions and rules for contributors and coding agents are in [AGENTS.md](AGENTS.md).
+
+## Releasing
+
+npm gets a new version only from `.github/workflows/publish.yml`, run by a version tag (the bare version, e.g. `0.2.0`; prereleases aren't supported). The workflow signs in to npm with [trusted publishing](https://docs.npmjs.com/trusted-publishers) (GitHub's OIDC token, no npm token stored anywhere) and publishes with a provenance statement, which n8n requires of a verified community node.
+
+```bash
+npm run build && npm run scan   # n8n's community package scanner on what npm would publish
+npm run release                 # on main: bump, changelog, commit, tag (e.g. 0.2.0), push
+```
+
+The pushed tag starts the workflow. It stops unless the tag equals `package.json`'s version and points at a commit on `main`, then lints, tests, builds and packs the package in a job without publish rights, uploads the tarball and only then runs the scanner, so the scanner can't change what ships. A second job, the only one allowed to request GitHub's OIDC token, installs nothing, checks the tarball's SHA-256 against the one packed and publishes it with `npm publish --provenance`. CI runs the same scan on every pull request into `main`. A local scan skips the provenance and attested-source checks; n8n runs those against the published version, which you can do too with `npx @n8n/scan-community-package @enterspeed/n8n-nodes-enterspeed@<version>`.
+
+One-time setup on npmjs.com, by a package owner:
+
+1. Open [`@enterspeed/n8n-nodes-enterspeed`](https://www.npmjs.com/package/@enterspeed/n8n-nodes-enterspeed) › **Settings** › **Trusted Publisher** and pick **GitHub Actions**: organisation `enterspeedhq`, repository `n8n-nodes-enterspeed`, workflow filename `publish.yml`, environment empty.
+2. Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**, so nothing but the workflow can publish.
+3. Revoke any npm automation or granular token that could publish the package, and make sure the repository has no `NPM_TOKEN` secret.
+
+npm trusts the repository and workflow file, not the branch, and the `main` check runs inside the workflow file the tag points at. To stop a tag on an unreviewed branch from publishing, add a tag ruleset in the repository's settings (**Settings** › **Rules** › **Rulesets** › **New ruleset** › **New tag ruleset**: target tags matching `*.*.*`, turn on **Restrict creations**, and add the people who release as bypass actors).
 
 ## Licence
 
