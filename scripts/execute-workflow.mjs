@@ -22,7 +22,7 @@
 
 import { execSync } from 'child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { signIn as n8nSignIn, summarise } from './n8n-api.mjs';
+import { signIn as n8nSignIn, summarise, unflatten } from './n8n-api.mjs';
 
 const N8N_URL = process.env.N8N_URL ?? 'http://localhost:5678';
 const CONTAINER = process.env.N8N_CONTAINER ?? 'n8n-nodes-enterspeed-n8n-1';
@@ -42,6 +42,34 @@ async function post(path, body, headers = {}) {
 async function get(path, headers = {}) {
   const res = await fetch(`${N8N_URL}${path}`, { headers });
   return res;
+}
+
+// Prints the node that failed and its error, so a red CI run says why.
+function reportFailure(execution) {
+  let runData;
+  try {
+    const data = typeof execution.data === 'string' ? unflatten(execution.data) : execution.data;
+    runData = data?.resultData;
+  } catch (err) {
+    console.error(`Could not read the execution's run data: ${err.message}`);
+    return;
+  }
+  if (!runData) return;
+  // A Code node's thrown message reaches here split at a colon into `message`
+  // and `description`; the first line of its stack still holds it whole.
+  const describe = (error) => {
+    const thrown = error.stack?.split('\n')[0].replace(/^\w*Error: /, '');
+    const parts = thrown ? [thrown] : [error.message, error.description];
+    if (error.httpCode) parts.push(`HTTP ${error.httpCode}`);
+    return parts.filter(Boolean).join(' | ');
+  };
+  if (runData.lastNodeExecuted) console.error(`Last node executed: ${runData.lastNodeExecuted}`);
+  for (const [node, runs] of Object.entries(runData.runData ?? {})) {
+    for (const run of runs ?? []) {
+      if (run?.error) console.error(`Node "${node}" failed: ${describe(run.error)}`);
+    }
+  }
+  if (runData.error) console.error(`Execution error: ${describe(runData.error)}`);
 }
 
 // Find the workflow by name, before signing in: the CLI call takes seconds, and
@@ -99,8 +127,10 @@ function writeExecution(status, execution) {
   writeFileSync(EXECUTION_OUT, JSON.stringify(summarise(status, execution)));
 }
 
-// Poll until done.
-for (let i = 0; i < 30; i++) {
+// Poll until done. A workflow can poll Delivery itself (bulk-save-and-delete
+// waits up to 90 s for entities to appear and again for them to disappear), so
+// allow up to 5 minutes.
+for (let i = 0; i < 100; i++) {
   await new Promise((r) => setTimeout(r, 3000));
   const statusRes = await get(`/rest/executions/${execId}`, authHeader);
   const statusBody = await statusRes.json();
@@ -113,6 +143,7 @@ for (let i = 0; i < 30; i++) {
   if (status === 'error' || status === 'crashed') {
     writeExecution(status, statusBody.data);
     console.error('Workflow execution failed');
+    reportFailure(statusBody.data ?? statusBody);
     process.exit(1);
   }
 }
