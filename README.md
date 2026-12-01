@@ -373,7 +373,7 @@ The credential test checks only the Delivery URL, the Delivery API Key and the m
 
 ## Enterspeed Context Graph Trigger
 
-Starts a workflow when a model commit changes content in the Context Graph. **The webhook carries the event, never the data**: each run gets one item per changed entry, and a workflow that needs the content reads it with the Context Graph node (Shape › Get, Index › Get or Query, Representation › Get).
+Starts a workflow when content changes in the Context Graph. **The webhook carries the event, never the data**: each run gets one item per changed entry, and a workflow that needs the content reads it with the Context Graph node (Shape › Get, Index › Get or Query, Representation › Get).
 
 ### Credential
 
@@ -414,7 +414,7 @@ The run gets one item per changed entry:
 | `type` | The event's type: `model-changed` today. Types added later come through too |
 | `environmentId`, `deliveryId` | The environment, and the delivery's identity, the same on every retry of one delivery |
 
-**One delivery, one or more commits.** A delivery may carry the changed entries of several commits, not just one. Today every delivery still covers one commit, but the Context Graph may later fold a subscription's waiting deliveries into one, for instance during a bulk import, and a workflow built now must already work then. A folded delivery looks the same: the same fields, one entry per key with that key's latest state (a key written and then deleted in the commits it covers comes once, as `deleted`), in order, at most 1,000 entries, and a `deliveryId` of its own. So read each item as the key's current state, not as one step in its history; don't count runs to count commits or changes; and don't treat a run as one commit's complete set of changes. The trigger needs no setting for this: it turns every entry into an item either way.
+**One delivery, one or more commits.** A delivery may carry the changed entries of several commits, not just one. Today every delivery still covers one commit, but the Context Graph may later fold a subscription's waiting deliveries into one, and a workflow built now must already work then. A folded delivery looks the same: the same fields, one entry per key with that key's latest state (a key written and then deleted in the commits it covers comes once, as `deleted`), oldest change first, at most 1,000 entries, and a `deliveryId` of its own, so it is not a redelivery of the ones it replaced. Nothing in it says which commits, or how many, it covers. So read each item as the key's current state, not as one step in its history; don't count runs to count commits or changes; and don't treat a run as one commit's complete set of changes. The trigger needs no setting for this: it turns every entry into an item either way.
 
 *Event Types* starts the workflow only for the types chosen; any other type is acknowledged and starts nothing. Left empty, every type starts it, including ones added later. Properties the node doesn't know, on an entry or on the envelope, are passed through on each item.
 
