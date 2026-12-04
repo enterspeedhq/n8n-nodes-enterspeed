@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { IDataObject, IWebhookFunctions, IWebhookResponseData } from 'n8n-workflow';
+import type { IDataObject, INodeType, IWebhookFunctions, IWebhookResponseData } from 'n8n-workflow';
 import { EnterspeedContextGraphTrigger } from '../nodes/EnterspeedContextGraph/EnterspeedContextGraphTrigger.node';
 import {
 	sign,
@@ -59,6 +59,10 @@ const GOLDEN_BODY = bodyOf(golden.input);
 const GOLDEN_TIME = golden.input.timestamp;
 
 const node = new EnterspeedContextGraphTrigger();
+const version = (v: 1 | 2) =>
+	node.nodeVersions[v] as INodeType & {
+		methods: { credentialTest: Record<string, (...args: never[]) => Promise<unknown>> };
+	};
 
 function run(opts: {
 	body: Buffer;
@@ -66,6 +70,7 @@ function run(opts: {
 	creds?: IDataObject;
 	params?: IDataObject;
 	rawBodyLate?: boolean;
+	typeVersion?: 1 | 2;
 }) {
 	const response: { status?: number; body?: unknown } = {};
 	const request: { rawBody?: Buffer; readRawBody?: () => Promise<void> } = opts.rawBodyLate
@@ -80,7 +85,10 @@ function run(opts: {
 		getCredentials,
 		getNodeParameter: (name: string, fallback?: unknown) =>
 			opts.params && name in opts.params ? opts.params[name] : fallback,
-		getNode: () => ({ name: 'Enterspeed Context Graph Trigger' }),
+		getNode: () => ({
+			name: 'Enterspeed Context Graph Trigger',
+			typeVersion: opts.typeVersion ?? 1,
+		}),
 		getHeaderData: () => opts.headers,
 		getRequestObject: () => request,
 		getBodyData: () => {
@@ -99,7 +107,7 @@ function run(opts: {
 		helpers: { returnJsonArray: (data: IDataObject[]) => data.map((json) => ({ json })) },
 	} as unknown as IWebhookFunctions;
 	return {
-		promise: node.webhook.call(ctx) as Promise<IWebhookResponseData>,
+		promise: version(opts.typeVersion ?? 1).webhook!.call(ctx) as Promise<IWebhookResponseData>,
 		response,
 		getCredentials,
 	};
@@ -243,7 +251,7 @@ describe('webhook signature (semantic-graph vectors)', () => {
 	});
 });
 
-describe('EnterspeedContextGraphTrigger.webhook', () => {
+describe('EnterspeedContextGraphTrigger.webhook (version 1, one output)', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
 		vi.setSystemTime(GOLDEN_TIME * 1000);
@@ -473,13 +481,143 @@ describe('EnterspeedContextGraphTrigger.webhook', () => {
 	});
 });
 
+describe('EnterspeedContextGraphTrigger.webhook (version 2, Push and Feed outputs)', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(GOLDEN_TIME * 1000);
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	const ENVIRONMENT = '11111111-2222-3333-4444-555555555555';
+	const DELIVERY = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	const SHA = 'b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c';
+
+	/** A `feed-published` envelope as the dev-server sends it. */
+	const feedBody = (tags: IDataObject[], type = 'feed-published') =>
+		Buffer.from(JSON.stringify({ type, environmentId: ENVIRONMENT, deliveryId: DELIVERY, tags }));
+
+	const runV2 = (body: Buffer, params?: IDataObject, headers?: IDataObject) =>
+		run({ body, headers: headers ?? signed(body), params, typeVersion: 2 });
+
+	it('sends a feed-published delivery to Feed only, one item per file with its feed name', async () => {
+		const body = feedBody([{ key: 'feed:products', hash: SHA, action: 'upserted' }]);
+		const { promise, response } = runV2(body);
+		const result = await promise;
+		expect(response.status).toBeUndefined();
+		expect(result.workflowData).toHaveLength(2);
+		expect(result.workflowData![0]).toEqual([]);
+		expect(result.workflowData![1].map((item) => item.json)).toEqual([
+			{
+				key: 'feed:products',
+				hash: SHA,
+				action: 'upserted',
+				feed: 'products',
+				type: 'feed-published',
+				environmentId: ENVIRONMENT,
+				deliveryId: DELIVERY,
+			},
+		]);
+	});
+
+	it('outputs each announced file of a feed-published delivery as its own item', async () => {
+		const body = feedBody([
+			{ key: 'feed:products', hash: SHA, action: 'upserted' },
+			{ key: 'feed:categories', hash: SHA.replace(/b/g, 'c'), action: 'upserted' },
+		]);
+		const items = (await runV2(body).promise).workflowData![1].map((item) => item.json);
+		expect(items.map((item) => item.feed)).toEqual(['products', 'categories']);
+	});
+
+	it('keeps a feed-published entry whose key has no feed: prefix on Feed, without a feed name', async () => {
+		const body = feedBody([{ key: 'something-else', hash: SHA, action: 'upserted' }]);
+		const result = await runV2(body).promise;
+		expect(result.workflowData![0]).toEqual([]);
+		expect(result.workflowData![1][0].json).not.toHaveProperty('feed');
+		expect(result.workflowData![1][0].json).toHaveProperty('key', 'something-else');
+	});
+
+	it('sends model-changed to Push only, with the same items as version 1', async () => {
+		const result = await runV2(GOLDEN_BODY, undefined, goldenHeaders()).promise;
+		const envelope = JSON.parse(GOLDEN_BODY.toString('utf-8'));
+		expect(result.workflowData).toHaveLength(2);
+		expect(result.workflowData![1]).toEqual([]);
+		expect(result.workflowData![0].map((item) => item.json)).toEqual(
+			envelope.tags.map((tag: IDataObject) => ({
+				...tag,
+				type: 'model-changed',
+				environmentId: envelope.environmentId,
+				deliveryId: envelope.deliveryId,
+			})),
+		);
+	});
+
+	it('routes by the envelope type, not the key: a model-changed entry keyed feed: stays on Push', async () => {
+		const body = feedBody(
+			[
+				{ key: 'm1:shape:a:id:1', hash: 'h1', action: 'upserted' },
+				{ key: 'feed:products', hash: 'h2', action: 'upserted' },
+			],
+			'model-changed',
+		);
+		const result = await runV2(body).promise;
+		expect(result.workflowData![1]).toEqual([]);
+		expect(result.workflowData![0]).toHaveLength(2);
+		expect(result.workflowData![0][1].json).not.toHaveProperty('feed');
+	});
+
+	it.each([[undefined], [['model-changed', 'feed-published']]])(
+		'acknowledges an unknown type and starts no run (Event Types %j)',
+		async (eventTypes) => {
+			const body = feedBody([{ key: 'x', hash: null, action: 'deleted' }], 'something-new');
+			const { promise, response } = runV2(body, eventTypes ? { eventTypes } : undefined);
+			expect(await promise).toEqual({});
+			expect(response.status).toBeUndefined();
+		},
+	);
+
+	it('starts only on the types chosen in Event Types', async () => {
+		const feed = feedBody([{ key: 'feed:products', hash: SHA, action: 'upserted' }]);
+		expect(await runV2(feed, { eventTypes: ['model-changed'] }).promise).toEqual({});
+		expect(
+			await runV2(GOLDEN_BODY, { eventTypes: ['feed-published'] }, goldenHeaders()).promise,
+		).toEqual({});
+		expect(
+			(await runV2(feed, { eventTypes: ['feed-published'] }).promise).workflowData![1],
+		).toHaveLength(1);
+		expect(
+			(await runV2(GOLDEN_BODY, { eventTypes: ['model-changed'] }, goldenHeaders()).promise)
+				.workflowData![0],
+		).toHaveLength(3);
+	});
+
+	it('starts no run for a feed-published envelope with no entries', async () => {
+		expect(await runV2(feedBody([])).promise).toEqual({});
+	});
+
+	it.each([
+		['a feed-published', () => feedBody([{ key: 'feed:products', hash: SHA, action: 'upserted' }])],
+		['a model-changed', () => GOLDEN_BODY],
+	])('rejects %s delivery with a bad signature with 401 and starts no run', async (_name, body) => {
+		const { promise, response } = runV2(
+			body(),
+			undefined,
+			signed(body(), { secrets: [GOLDEN_PREVIOUS] }),
+		);
+		expect(await promise).toEqual({ noWebhookResponse: true });
+		expect(response.status).toBe(401);
+	});
+});
+
 describe('EnterspeedContextGraphTrigger description', () => {
-	it('answers on receipt and uses its own credential', () => {
-		expect(node.description.webhooks?.[0]).toMatchObject({
+	it.each([1, 2] as const)('version %s answers on receipt and uses its own credential', (v) => {
+		const { description } = version(v);
+		expect(description.webhooks?.[0]).toMatchObject({
 			httpMethod: 'POST',
 			responseMode: 'onReceived',
 		});
-		expect(node.description.credentials).toEqual([
+		expect(description.credentials).toEqual([
 			{
 				name: 'enterspeedContextGraphWebhookApi',
 				required: true,
@@ -487,11 +625,39 @@ describe('EnterspeedContextGraphTrigger description', () => {
 			},
 		]);
 	});
+
+	it('defaults new nodes to version 2', () => {
+		expect(node.description.defaultVersion).toBe(2);
+		expect(node.getNodeType().description.version).toBe(2);
+	});
+
+	it('keeps version 1 at one output, offering only Model Changed', () => {
+		const { description } = version(1);
+		expect(description.outputs).toEqual(['main']);
+		const eventTypes = description.properties.find((p) => p.name === 'eventTypes')!;
+		expect(eventTypes.options?.map((o) => ('value' in o ? o.value : undefined))).toEqual([
+			'model-changed',
+		]);
+	});
+
+	it('gives version 2 a Push and a Feed output, and offers both types', () => {
+		const { description } = version(2);
+		expect(description.outputs).toEqual([
+			{ type: 'main', displayName: 'Push' },
+			{ type: 'main', displayName: 'Feed' },
+		]);
+		const eventTypes = description.properties.find((p) => p.name === 'eventTypes')!;
+		expect(eventTypes.default).toEqual([]);
+		expect(eventTypes.options?.map((o) => ('value' in o ? o.value : undefined)).sort()).toEqual([
+			'feed-published',
+			'model-changed',
+		]);
+	});
 });
 
 describe('EnterspeedContextGraphTrigger credential test', () => {
 	const test = (data: IDataObject) =>
-		node.methods.credentialTest.enterspeedContextGraphWebhookTest.call(
+		version(2).methods.credentialTest.enterspeedContextGraphWebhookTest.call(
 			{} as never,
 			{ id: '1', name: 'c', type: 'enterspeedContextGraphWebhookApi', data } as never,
 		);

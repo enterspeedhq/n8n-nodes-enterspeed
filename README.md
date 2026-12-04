@@ -17,7 +17,7 @@ Or in n8n: **Settings → Community Nodes → Install** and enter `@enterspeed/n
 | **Enterspeed Core** | action | Ingest, Delivery, Query and Routes operations | Enterspeed Core API |
 | **Enterspeed Core Webhook Trigger** | trigger (push) | Starts a workflow when a view is deployed or removed | Enterspeed Core API |
 | **Enterspeed Context Graph** | action | Pushes records into a Context Graph; reads its shapes, index documents, representations and schema; queries its indexes | Enterspeed Context Graph API |
-| **Enterspeed Context Graph Trigger** | trigger (push) | Starts a workflow when Context Graph content changes, one item per changed entry | Enterspeed Context Graph Webhook API |
+| **Enterspeed Context Graph Trigger** | trigger (push) | Starts a workflow when Context Graph content changes (one item per changed entry) or a feed publishes a new file, each on its own output | Enterspeed Context Graph Webhook API |
 
 The Core nodes and the Context Graph node talk to different products and never share a credential.
 
@@ -373,7 +373,7 @@ The credential test checks only the Delivery URL, the Delivery API Key and the m
 
 ## Enterspeed Context Graph Trigger
 
-Starts a workflow when a model commit changes content in the Context Graph. **The webhook carries the event, never the data**: each run gets one item per changed entry, and a workflow that needs the content reads it with the Context Graph node (Shape › Get, Index › Get or Query, Representation › Get).
+Starts a workflow when a model commit changes content in the Context Graph, or a feed publishes a new file. **The webhook carries the event, never the data**: each run gets one item per changed entry or new file, and a workflow that needs the content reads it with the Context Graph node (Shape › Get, Index › Get or Query, Representation › Get).
 
 ### Credential
 
@@ -400,7 +400,16 @@ Every delivery is checked before anything else (Standard Webhooks, over the exac
 - During a secret rotation the Context Graph signs with both the new and the old secret; the delivery passes when either verifies, so you can switch the credential to the new secret at any time in the overlap.
 - A verified delivery is answered `200` at once, before the workflow runs, so a slow workflow never makes the sender retry.
 
-The run gets one item per changed entry:
+The node has two outputs, and each event type goes to its own:
+
+| Output | Event type | One item per |
+|---|---|---|
+| **Push** | `model-changed`: a commit changed some entries | changed entry |
+| **Feed** | `feed-published`: a feed built a file that differs from the last one it announced | new feed file |
+
+A delivery carries one event type, so it starts only the branch on its output. Each branch can call a different endpoint on your importer: one item, or a bulk file.
+
+A Push item:
 
 ```json
 { "key": "1.0.0:shape:ProductCard:productId:p-1", "hash": "583f…", "action": "upserted", "type": "model-changed", "environmentId": "…", "deliveryId": "…" }
@@ -411,10 +420,29 @@ The run gets one item per changed entry:
 | `key` | The changed entry's tag key, `{manifestId}:{kind}:{key}` (`shape`, `index`, `index-set`, `index-bucket`) |
 | `hash` | An opaque token for the entry's content, compared only for equality; `null` for a removal or a set |
 | `action` | `upserted` (written or rewritten: read it again) or `deleted` (gone: drop it) |
-| `type` | The event's type: `model-changed` today. Types added later come through too |
+| `type` | `model-changed` |
 | `environmentId`, `deliveryId` | The environment, and the delivery's identity, the same on every retry of one delivery |
 
-*Event Types* starts the workflow only for the types chosen; any other type is acknowledged and starts nothing. Left empty, every type starts it, including ones added later. Properties the node doesn't know, on an entry or on the envelope, are passed through on each item.
+A Feed item:
+
+```json
+{ "key": "feed:products", "hash": "9f86…", "action": "upserted", "feed": "products", "type": "feed-published", "environmentId": "…", "deliveryId": "…" }
+```
+
+| Field | Meaning |
+|---|---|
+| `key` | `feed:{feedName}` |
+| `feed` | The feed's name, `key` without `feed:` |
+| `hash` | The new file's SHA-256, exactly as the feed's summary reports it, so you can check a download against it |
+| `action` | `upserted` |
+| `type` | `feed-published` |
+| `environmentId`, `deliveryId` | As on Push |
+
+The event names the file and never carries it: the file's URL, build time, manifest and item count are in the feed's summary, which the trigger doesn't read.
+
+*Event Types* starts the workflow only for the types chosen; leave it empty for both. A type the node doesn't know is acknowledged and starts nothing. Properties the node doesn't know, on an entry or on the envelope, are passed through on each item.
+
+**Workflows from before the Feed output.** A trigger added before this node had two outputs (node version 1) keeps its single output after an upgrade, so the workflow runs as before: every event type goes to that output, including `feed-published` and types added later, and *Event Types* offers only Model Changed. To get the two outputs, replace it with a new Enterspeed Context Graph Trigger and register the new node's URL.
 
 **Dropping redeliveries.** A delivery the sender retries comes again with the same `deliveryId`. To process each entry once, add a **Remove Duplicates** node after the trigger with *Remove Items Processed in Previous Executions* and *Value to Dedupe On* `{{ $json.deliveryId }}:{{ $json.key }}`. Use the pair, not `deliveryId` alone: every entry of a delivery shares its `deliveryId`. The node remembers 10,000 values by default and an envelope can hold up to 1,000 entries, so raise its *History Size* if a retry can come after many busy deliveries (the sender retries for up to a day).
 

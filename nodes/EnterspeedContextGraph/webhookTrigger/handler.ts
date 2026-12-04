@@ -1,5 +1,8 @@
 import type { IDataObject, IWebhookFunctions, IWebhookResponseData } from 'n8n-workflow';
+import { FEED_PUBLISHED, MODEL_CHANGED } from './properties';
 import { headerValueMatches, verifySignature } from './signature';
+
+const FEED_KEY_PREFIX = 'feed:';
 
 /**
  * Receives one outbound envelope delivery (semantic-graph
@@ -10,9 +13,16 @@ import { headerValueMatches, verifySignature } from './signature';
  * signed with Standard Webhooks headers over the exact body bytes. The
  * signature is checked over n8n's `rawBody`, never a re-serialised body. A
  * delivery that doesn't verify is answered 401 and starts nothing. A verified
- * one starts one run with one item per changed entry; the node is
+ * one starts one run with one item per entry; the node is
  * `responseMode: 'onReceived'`, so the sender gets its 2xx straight away.
- * Unknown event types and unknown properties are accepted.
+ * Unknown properties are accepted.
+ *
+ * Version 1 has one output and passes every type through, unknown ones too.
+ * Version 2 routes by the envelope's `type`: `model-changed` to Push (output
+ * 0), `feed-published` to Feed (output 1), each entry of the latter gaining
+ * `feed`, its key without the `feed:` prefix. An envelope has one `type`, so
+ * a delivery never splits across both outputs. Any other type is acknowledged
+ * and starts nothing.
  */
 export async function handleWebhook(this: IWebhookFunctions): Promise<IWebhookResponseData> {
 	const credentials = await this.getCredentials('enterspeedContextGraphWebhookApi');
@@ -68,10 +78,31 @@ export async function handleWebhook(this: IWebhookFunctions): Promise<IWebhookRe
 	// Each entry as it came, plus every envelope field but `tags` (so `type`,
 	// `environmentId`, `deliveryId` and any added later); the envelope's win.
 	const { tags, ...envelopeFields } = envelope;
-	const items = (tags as IDataObject[]).map((tag) => ({ ...tag, ...envelopeFields }));
-	if (items.length === 0) return {};
+	const entries = tags as IDataObject[];
+	if (entries.length === 0) return {};
 
-	return { workflowData: [this.helpers.returnJsonArray(items)] };
+	if (this.getNode().typeVersion < 2) {
+		const items = entries.map((tag) => ({ ...tag, ...envelopeFields }));
+		return { workflowData: [this.helpers.returnJsonArray(items)] };
+	}
+
+	if (envelope.type === MODEL_CHANGED) {
+		const items = entries.map((tag) => ({ ...tag, ...envelopeFields }));
+		return { workflowData: [this.helpers.returnJsonArray(items), []] };
+	}
+	if (envelope.type === FEED_PUBLISHED) {
+		const items = entries.map((tag) => ({ ...tag, ...feedOf(tag), ...envelopeFields }));
+		return { workflowData: [[], this.helpers.returnJsonArray(items)] };
+	}
+	return {};
+}
+
+/** The feed's name from a `feed:{feedName}` key; nothing for another key. */
+function feedOf(tag: IDataObject): IDataObject {
+	const key = tag.key;
+	return typeof key === 'string' && key.startsWith(FEED_KEY_PREFIX)
+		? { feed: key.slice(FEED_KEY_PREFIX.length) }
+		: {};
 }
 
 function reject(this: IWebhookFunctions, status: number, message: string): IWebhookResponseData {
