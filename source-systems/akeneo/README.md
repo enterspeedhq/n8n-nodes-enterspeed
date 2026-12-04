@@ -15,7 +15,8 @@ everything else.
 - About 3 GB of free RAM while it runs: MySQL, Elasticsearch (heap capped at 1 GB, `ES_HEAP`) and
   one PHP process per container.
 - About 3 GB of disk for images (the PHP image is the largest) and 0.5 GB for the installed PIM.
-- Free host ports 2222 (SFTP) and 8080 (REST API), or others set in `.env`.
+- Free host ports 2222 (SFTP, on every interface so a Docker n8n can reach it; local test password)
+  and 8080 (REST API, loopback only), or others set in `.env`.
 
 ## Use
 
@@ -60,6 +61,10 @@ is moved into `/data/outbox`, in one rename, so a failed or half-written export 
 there. A run that fails leaves the outbox as it was (its partial file, if any, stays in
 `.staging`), and an export with no products at all is never published, since it would read as
 every product deleted.
+
+Files are named by the time the export started. While the schedule runs, an `export-now` that
+overlaps a scheduled export can finish first, so a workflow that uploads every file it finds should
+take them in name order, or take only the newest.
 
 ### Reaching it from n8n
 

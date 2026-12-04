@@ -53,7 +53,8 @@ services:
     <<: *pim
     command: /opt/akeneo-export/api.sh
     ports:
-      - '${AKENEO_API_PORT:-8080}:8080'
+      # Loopback only: it answers to the demo admin login.
+      - '127.0.0.1:${AKENEO_API_PORT:-8080}:8080'
 
   # Where n8n fetches the export: completed files appear in /data/outbox.
   sftp:
@@ -61,6 +62,8 @@ services:
     # user:password:uid:gid. uid 1000 is www-data in the PIM image, so the
     # exports the PIM writes and the files n8n moves have one owner.
     command: '${SFTP_USER:-akeneo}:${SFTP_PASSWORD:-akeneo-local}:1000:1000'
+    # On every interface, because a Docker n8n reaches it through
+    # host.docker.internal (the bridge gateway), not loopback.
     ports:
       - '${SFTP_PORT:-2222}:22'
     volumes:

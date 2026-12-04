@@ -16,7 +16,10 @@ fi
 
 echo "install: Akeneo PIM CE $AKENEO_VERSION (first start only)"
 
-if [ ! -f composer.json ]; then
+if [ ! -f composer.json ] && [ -n "$(ls -A)" ]; then
+	echo "install: /srv/pim is half filled by an interrupted first start; run 'docker compose down -v' and start again" >&2
+	exit 1
+elif [ ! -f composer.json ]; then
 	php -d memory_limit=4G /usr/local/bin/composer create-project \
 		--no-interaction --no-progress --no-dev \
 		akeneo/pim-community-standard /srv/pim "$AKENEO_VERSION"
@@ -42,6 +45,10 @@ php bin/console pim:oauth-server:create-client enterspeed-local | awk -F': ' '
 	$1 == "client_id" { print "AKENEO_CLIENT_ID=" $2 }
 	$1 == "secret" { print "AKENEO_CLIENT_SECRET=" $2 }
 ' > "$CREDENTIALS"
+if ! grep -q '^AKENEO_CLIENT_SECRET=.' "$CREDENTIALS"; then
+	echo "install: couldn't read the API client's id and secret" >&2
+	exit 1
+fi
 
 mkdir -p /exports/.staging /exports/outbox /exports/processed
 
