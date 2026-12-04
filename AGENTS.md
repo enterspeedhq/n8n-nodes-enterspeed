@@ -89,11 +89,13 @@ named in `N8N_WORKFLOW_NAME`). Unit tests don't prove n8n's run behaviour: the m
 request helper (`asN8nFullResponse`), so anything that depends on n8n itself (its errors, item
 pairing, expression evaluation) is proven in Docker n8n.
 
-**The Context Graph end to end** (`e2e/`, Node 26, CI's e2e job): `npm install` in `e2e/`, run
+**The Context Graph end to end** (`e2e/`, Node 26, CI's e2e job): `docker compose --profile e2e up -d`
+(n8n plus the stand-in SFTP outbox), `npm install` in `e2e/`, run
 `setup.mjs` with `N8N_WORKFLOW_DIRS=workflows/templates,e2e/workflows` and the credential env
 CONTRIBUTING.md gives (Ingest on `:5201`, a key per service), then `node e2e/context-graph.mjs`. It
 runs the round-trip template, the delivery checks and the enrichment template (its trigger fed by
-the dev-server's signed webhook, its LLM step by a stand-in chat model) against an empty dev-server
+the dev-server's signed webhook, its LLM step by a stand-in chat model) and the scheduled-export
+template (fetching from the stand-in SFTP outbox) against an empty dev-server
 behind Ingest, Delivery and storage hosts laid out as a deployed Context Graph's, and checks each node's output. Add a check there when a behaviour depends on n8n
 itself (its request helper, errors, expressions).
 
