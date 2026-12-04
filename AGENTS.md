@@ -26,6 +26,7 @@ repository. This is the canonical agent context; Claude Code reads it via the `@
 | `docs/context-graph-demo/GUIDE.md` | Internal notes on how the Tonevik demo is built; what a user needs to run it is in the template's sticky notes |
 | `scripts/` | `setup.mjs` (credentials + template import into Docker n8n), `execute-workflow.mjs` (run one by name) |
 | `e2e/` | The Context Graph end to end (Node 26): the SDK dev-server, its schema and exports, the check script and its own workflows |
+| `source-systems/akeneo/` | A local Akeneo PIM (Docker) that writes a complete product export to SFTP on a schedule, for testing scheduled-export workflows; never used by CI |
 | `tests/` | One test file per node, `EnterspeedContextGraph.msd.test.ts`, `mocks.ts`, `workflow-templates.test.ts` |
 
 The Context Graph's behaviour is defined in the **semantic-graph** repository: wire contracts in
