@@ -136,8 +136,11 @@ export function createContextGraphExecuteMock(opts: {
 	creds?: IDataObject;
 	httpRequest: Mock;
 	continueOnFail?: boolean;
+	/** The workflow's global static data; pass the same object to two mocks to stand in for runs of one workflow. */
+	staticData?: IDataObject;
 }): IExecuteFunctions {
 	const creds = opts.creds ?? defaultContextGraphCreds;
+	const staticData = opts.staticData ?? {};
 	const items = (opts.items ?? [{}]).map((json, i) => {
 		const files = opts.binaries?.[i];
 		if (!files) return { json };
@@ -159,6 +162,10 @@ export function createContextGraphExecuteMock(opts: {
 		},
 		getNode: () => ({ name: 'Enterspeed Context Graph' }),
 		continueOnFail: () => opts.continueOnFail ?? false,
+		getWorkflowStaticData: (type: string) => {
+			if (type !== 'global') throw new Error(`Only global static data is mocked, not "${type}"`);
+			return staticData;
+		},
 		helpers: {
 			httpRequestWithAuthentication: async (_credentialType: string, requestOptions: IHttpRequestOptions) =>
 				asN8nFullResponse(await authenticate(creds, requestOptions), opts.httpRequest),

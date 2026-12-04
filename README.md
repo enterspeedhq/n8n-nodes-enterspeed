@@ -117,6 +117,8 @@ Testing the credential reads `GET {Delivery URL}/schema/msd/v1/{Manifest Version
 | [Index › Get](#index--get) | `GET {Delivery URL}/query/v1/{Manifest Version}/{Index Name}/{Document ID}` | One document per item |
 | [Representation › Get](#representation--get) | `GET {Delivery URL}/v1/{Manifest Version}{Route}` | One route per item |
 | [Schema › Get](#schema--get) | `GET {Delivery URL}/schema/{Kind}/v1/{Manifest Version}[/{Prefix}]` | Once per run |
+| [Feed › Get](#feed--get-and-mark-applied) | `GET {Delivery URL}/feeds/v1/{Manifest Version}/{Feed Name}/summary`, then the file unless it is marked applied | Once per run; one item per row out |
+| [Feed › Mark Applied](#feed--get-and-mark-applied) | None: records the file in the workflow's static data | Once per run |
 
 Every operation outputs the Context Graph's answer exactly as it was returned; the node never reshapes records on the way in or answers on the way out. The one exception is opt-in: Representation › Get's *Include Response Headers* wraps the answer as `{ status, headers, body }`, and a `304` to its *If-None-Match* comes out as a stand-in, since it has no body. With *Continue On Fail*, a failed item comes out with `error` and, when there is one, `description`, next to what identifies it (its key, route, query or record).
 
@@ -319,6 +321,24 @@ Reads the manifest's schema and outputs it as one item, exactly as returned. Use
 - The schema belongs to the manifest, not to an item, so it's read **once per run**, with the first item's *Kind* and *Prefix*, however many items come in.
 - **Errors:** a prefix no route falls under, or a kind or manifest version the Context Graph doesn't serve, fails with a message saying which. With *Continue On Fail* it comes out as `{ kind, prefix, error, description? }`.
 
+### Feed › Get and Mark Applied
+
+A **feed** is the whole of one representation as one file: a row `{ path, args, data }` per route, rebuilt from scratch, with a small summary (`itemCount`, `sha256`, `builtAt`, …) next to it. A scheduled workflow uses it to repair anything a lost push left behind, and these two operations make that cheap: Get downloads the file only when it is new.
+
+| Field | What it does |
+|---|---|
+| *Feed Name* | The feed's declared name, e.g. `products` |
+| *Output* (Get) | **One Item per Row** (default), each `{ summary, row }`; or **One Item with All Rows**, `{ summary, rows }` |
+| *Output Unchanged Item* (Get) | Off (default): an unchanged feed outputs nothing, so the nodes after it don't run. On: it outputs one `{ unchanged: true, summary }` |
+| *SHA-256* (Mark Applied) | The applied file's `sha256`; default `{{ $json.summary.sha256 }}`, as Get outputs it |
+
+- **How it decides.** Get reads the summary. If its `sha256` is the one Mark Applied last recorded for this feed (same Delivery URL, manifest and feed name), it stops there and downloads nothing. Otherwise it downloads the file and outputs it.
+- **Mark Applied after the import, not before.** Put it at the end of the workflow, once every row is applied. A run that fails before it records nothing, so the next run downloads the same file again. Get itself never records anything.
+- **Only whole files come out.** The file's SHA-256 must equal the summary's, every line must parse as a row and the rows must number `itemCount`; otherwise the run fails with no rows and says why (a file cut off, or a file and summary from different builds). Run it again.
+- **An empty feed** (zero bytes, `itemCount` 0) isn't an error: it outputs no rows, and with *One Item with All Rows* one item with `rows: []`. A workflow that must delete everything for an empty feed uses that output.
+- **Kept between runs** in the workflow's static data, which n8n saves after each run of an **active** workflow and keeps across restarts. Manual runs don't save it, so a test run in the editor always downloads the file.
+- **Errors:** a feed that isn't declared, a rejected key or an unreachable Delivery URL fails with a message saying which; a feed the server couldn't build comes out with its reason. With *Continue On Fail* Get outputs `{ feed, error, description? }`.
+
 ### Common errors
 
 On every Delivery read, a rejected key (401), an API version the Context Graph no longer serves (410) or an unreachable Delivery URL fails the run with a message saying which.
@@ -446,6 +466,7 @@ Where the dev-server differs from a deployed Context Graph:
 | Area | Dev-server | Use instead |
 |---|---|---|
 | Index › Get | Not served (404) | Index › Query |
+| Feeds | Declared with `createDevServer(schema, { feeds: { products: { representation: "ProductPage" } } })` and built on every request. Run the dev-server from the Context Graph SDK's `master`: `0.2.0-alpha.4` serves no feeds | — |
 | Query paging | Run from the Context Graph SDK's `master`, both tiers hand out a real `next`, as delivery does. `@enterspeed/dev-server@0.2.0-alpha.3` and earlier answer `next: null` on the default in-memory tier, so Return All reads one page there | `page`, on those versions |
 | Text filtering | Exact and in memory, not like Elasticsearch | Expect some queries to match differently in production |
 | API keys | Not checked | — |
