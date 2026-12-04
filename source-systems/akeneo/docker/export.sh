@@ -2,12 +2,14 @@
 # One complete product export. Akeneo writes into /exports/.staging; only a
 # run that exits cleanly with a non-empty file is moved into /exports/outbox,
 # in one rename, so a failed or half-written export never appears there.
+# The published name carries the export's facts, so the file is all a reader
+# needs: products-<UTC start time>-<rows>rows.csv, where <rows> is the number
+# of products the export wrote (CSV records after the header).
 set -eu
 
 JOB=${EXPORT_JOB:-enterspeed_full_product_export}
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 STAGING=/exports/.staging/products-$RUN_ID-$$.csv
-TARGET=/exports/outbox/products-$RUN_ID.csv
 
 cd /srv/pim
 
@@ -25,5 +27,14 @@ if [ ! -s "$STAGING" ]; then
 	exit 1
 fi
 
+# The row count, read the way a CSV reader reads it: a quoted cell can hold a
+# line break, so counting lines would overcount.
+ROWS=$(php -r '$h = fopen($argv[1], "r"); fgetcsv($h, null, ",", "\"", ""); $n = 0; while (fgetcsv($h, null, ",", "\"", "") !== false) { $n++; } echo $n;' "$STAGING")
+if [ "$ROWS" -eq 0 ]; then
+	echo "export $RUN_ID: no products in the file; nothing published" >&2
+	exit 1
+fi
+
+TARGET=/exports/outbox/products-$RUN_ID-${ROWS}rows.csv
 mv "$STAGING" "$TARGET"
 echo "export $RUN_ID: published $TARGET"
