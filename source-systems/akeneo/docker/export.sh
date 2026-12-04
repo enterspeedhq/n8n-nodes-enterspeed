@@ -29,7 +29,14 @@ fi
 
 # The row count, read the way a CSV reader reads it: a quoted cell can hold a
 # line break, so counting lines would overcount.
-ROWS=$(php -r '$h = fopen($argv[1], "r"); fgetcsv($h, null, ",", "\"", ""); $n = 0; while (fgetcsv($h, null, ",", "\"", "") !== false) { $n++; } echo $n;' "$STAGING")
+# A blank line (fgetcsv's [null]) isn't a row.
+ROWS=$(php -d display_errors=stderr -r '$h = fopen($argv[1], "r"); fgetcsv($h, null, ",", "\"", ""); $n = 0; while (($r = fgetcsv($h, null, ",", "\"", "")) !== false) { if ($r !== [null]) { $n++; } } echo $n;' "$STAGING")
+case $ROWS in
+'' | *[!0-9]*)
+	echo "export $RUN_ID: couldn't count the rows; nothing published" >&2
+	exit 1
+	;;
+esac
 if [ "$ROWS" -eq 0 ]; then
 	echo "export $RUN_ID: no products in the file; nothing published" >&2
 	exit 1

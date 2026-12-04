@@ -9,8 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 in_scheduler() { docker compose exec -T scheduler "$@"; }
-newest() { in_scheduler sh -c 'ls /exports/outbox/*.csv 2>/dev/null | tail -n 1'; }
-count() { in_scheduler sh -c 'ls /exports/outbox/*.csv 2>/dev/null | wc -l'; }
+newest() { in_scheduler sh -c 'ls /exports/outbox/products-*rows.csv 2>/dev/null | tail -n 1'; }
+count() { in_scheduler sh -c 'ls /exports/outbox/products-*rows.csv 2>/dev/null | wc -l'; }
 inspect() { in_scheduler php /opt/akeneo-export/inspect-export.php "$@"; }
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 
