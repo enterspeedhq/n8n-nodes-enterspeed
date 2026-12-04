@@ -29,7 +29,7 @@ set -a
 [ -f .env ] && . ./.env
 set +a
 cat <<INFO
-Ready. Newest export: ${newest#/exports/}
+Ready. Newest export so far: ${newest#/exports/}
   SFTP: localhost:${SFTP_PORT:-2222} (from the repo's n8n container: host.docker.internal:${SFTP_PORT:-2222})
         user ${SFTP_USER:-akeneo}, password ${SFTP_PASSWORD:-akeneo-local}, exports in /data/outbox
   REST API: http://localhost:${AKENEO_API_PORT:-8080}/api/rest/v1

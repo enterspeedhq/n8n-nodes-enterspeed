@@ -11,7 +11,11 @@ API=http://localhost:8080
 TOKEN=$(curl -sf -u "$AKENEO_CLIENT_ID:$AKENEO_CLIENT_SECRET" \
 	-H 'Content-Type: application/json' \
 	-d '{"grant_type":"password","username":"admin","password":"admin"}' \
-	"$API/api/oauth/v1/token" | php -r 'echo json_decode(stream_get_contents(STDIN), true)["access_token"];')
+	"$API/api/oauth/v1/token" | php -r 'echo json_decode(stream_get_contents(STDIN), true)["access_token"] ?? "";') || true
+if [ -z "$TOKEN" ]; then
+	echo "no API token from $API/api/oauth/v1/token" >&2
+	exit 1
+fi
 
 case "${1:-}" in
 rename)
