@@ -283,10 +283,10 @@ describe('Enterspeed Context Graph — Feed › Get', () => {
 		const row = {
 			path: '/products/p-1',
 			args: { productId: 'p-1' },
-			data: { product: { name: 'a b c' } },
+			data: { product: { name: 'a\u2028b\u2029c' } },
 		};
 		const file = fileOf(row);
-		expect(file).toContain(' ');
+		expect(file).toContain('\u2028');
 		const [items] = await run(getFeed({ httpRequest: deliveryServing({ products: { file } }) }));
 		expect(items.map((item) => item.json.row)).toEqual([row]);
 	});
@@ -361,8 +361,11 @@ describe('Enterspeed Context Graph — Feed › Get', () => {
 			],
 			[
 				'a byte-order mark',
-				{ file: `﻿${fileOf(rowA)}`, summary: summaryOf(`﻿${fileOf(rowA)}`, 'products', 1) },
-				/Line 1 .* isn't JSON/,
+				{
+					file: `\uFEFF${fileOf(rowA)}`,
+					summary: summaryOf(`\uFEFF${fileOf(rowA)}`, 'products', 1),
+				},
+				/starts with a byte-order mark/,
 			],
 		];
 
@@ -443,6 +446,19 @@ describe('Enterspeed Context Graph — Feed › Get', () => {
 			await expect(run(getFeed({ httpRequest }))).rejects.toThrow(
 				'Feed "products" could not be built: the read of /products/p-1 was not a complete 200.',
 			);
+		});
+
+		it("passes on the server's reason when the file request fails, its body read as bytes", async () => {
+			const reason =
+				'Feed "products" could not be built: the read of /products/p-2 was not a complete 200.';
+			const httpRequest = vi.fn(async (req: IHttpRequestOptions) => {
+				if (req.url.endsWith('/summary')) return summaryOf(fileOf(rowA));
+				throw httpError(
+					500,
+					Buffer.from(JSON.stringify({ error: 'item-read-failed', message: reason })),
+				);
+			});
+			await expect(run(getFeed({ httpRequest }))).rejects.toThrow(reason);
 		});
 
 		it('fails when the file request fails after the summary', async () => {

@@ -6,7 +6,7 @@ import type {
 	INodeProperties,
 } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
-import { contextGraphApiRequest } from '../../transport';
+import { contextGraphApiRequest, httpFailure } from '../../transport';
 import { deliveryError } from '../shape/shared';
 import type { ContextGraphCredentials } from '../types';
 import { appliedKey, appliedStore, feedNameProperty, feedUrl, isSha256 } from './shared';
@@ -95,6 +95,7 @@ export function parseFeedFile(bytes: Buffer, summary: IDataObject): IDataObject[
 	} catch {
 		return 'The feed file is not UTF-8.';
 	}
+	if (text.startsWith('\uFEFF')) return 'The feed file starts with a byte-order mark.';
 	if (text !== '' && !text.endsWith('\n'))
 		return "The feed file's last line doesn't end with a line break.";
 	const lines = text === '' ? [] : text.slice(0, -1).split('\n');
@@ -187,7 +188,13 @@ export async function execute(
 			json: false,
 		});
 	} catch (error) {
-		return fail(deliveryError.call(this, error, creds, { notFound }));
+		// An error body read as bytes is decoded, so deliveryError finds the server's message.
+		const failure = httpFailure(error);
+		const readable =
+			failure.status !== undefined && Buffer.isBuffer(failure.data)
+				? { response: { ...failure, data: failure.data.toString('utf-8') } }
+				: error;
+		return fail(deliveryError.call(this, readable, creds, { notFound }));
 	}
 	const rows = parseFeedFile(asBytes(body), summary);
 	if (typeof rows === 'string') {

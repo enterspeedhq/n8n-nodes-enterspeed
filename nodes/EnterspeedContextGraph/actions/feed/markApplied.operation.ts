@@ -11,7 +11,7 @@ export const properties: INodeProperties[] = [
 		displayName: 'SHA-256',
 		name: 'sha256',
 		type: 'string',
-		default: '={{ $json.summary.sha256 }}',
+		default: '={{ $json.summary?.sha256 }}',
 		required: true,
 		description:
 			"The applied file's sha256, from the summary Feed › Get output with it. Every item must carry the same one.",

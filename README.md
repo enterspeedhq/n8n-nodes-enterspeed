@@ -330,13 +330,13 @@ A **feed** is the whole of one representation as one file: a row `{ path, args, 
 | *Feed Name* | The feed's declared name, e.g. `products` |
 | *Output* (Get) | **One Item per Row** (default), each `{ summary, row }`; or **One Item with All Rows**, `{ summary, rows }` |
 | *Output Unchanged Item* (Get) | Off (default): an unchanged feed outputs nothing, so the nodes after it don't run. On: it outputs one `{ unchanged: true, summary }` |
-| *SHA-256* (Mark Applied) | The applied file's `sha256`; default `{{ $json.summary.sha256 }}`, as Get outputs it |
+| *SHA-256* (Mark Applied) | The applied file's `sha256`; default `{{ $json.summary?.sha256 }}`, as Get outputs it. If the nodes in between replace the item, point it at the Get node instead, e.g. `{{ $('Get Feed').first().json.summary.sha256 }}` |
 
 - **How it decides.** Get reads the summary. If its `sha256` is the one Mark Applied last recorded for this feed (same Delivery URL, manifest and feed name), it stops there and downloads nothing. Otherwise it downloads the file and outputs it.
 - **Mark Applied after the import, not before.** Put it at the end of the workflow, once every row is applied. A run that fails before it records nothing, so the next run downloads the same file again. Get itself never records anything.
 - **Only whole files come out.** The file's SHA-256 must equal the summary's, every line must parse as a row and the rows must number `itemCount`; otherwise the run fails with no rows and says why (a file cut off, or a file and summary from different builds). Run it again.
 - **An empty feed** (zero bytes, `itemCount` 0) isn't an error: it outputs no rows, and with *One Item with All Rows* one item with `rows: []`. A workflow that must delete everything for an empty feed uses that output.
-- **Kept between runs** in the workflow's static data, which n8n saves after each run of an **active** workflow and keeps across restarts. Manual runs don't save it, so a test run in the editor always downloads the file.
+- **Kept between runs** in the workflow's static data, which n8n saves after each run of an **active** workflow and keeps across restarts. Manual runs don't save it, so a test run in the editor always downloads the file. It belongs to one workflow: put Get and Mark Applied in the same one, not one of them in a sub-workflow.
 - **Errors:** a feed that isn't declared, a rejected key or an unreachable Delivery URL fails with a message saying which; a feed the server couldn't build comes out with its reason. With *Continue On Fail* Get outputs `{ feed, error, description? }`.
 
 ### Common errors
