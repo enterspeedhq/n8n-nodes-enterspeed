@@ -156,10 +156,11 @@ template: it goes in `workflows/fixtures/`, which `setup.mjs` doesn't import, un
   Author and export templates from the Docker setup.
 - IMPORTANT: **never commit a real credential ID.** Use the placeholders
   `__ENTERSPEED_CREDENTIAL_ID__` (Core) and `__ENTERSPEED_CONTEXT_GRAPH_CREDENTIAL_ID__` (Context
-  Graph), `__ENTERSPEED_CONTEXT_GRAPH_WEBHOOK_CREDENTIAL_ID__` (the trigger's webhook credential) and
-  `__OPENAI_CREDENTIAL_ID__` (a chat model); `setup.mjs` substitutes them in memory, never on disk,
+  Graph), `__ENTERSPEED_CONTEXT_GRAPH_WEBHOOK_CREDENTIAL_ID__` (the trigger's webhook credential),
+  `__OPENAI_CREDENTIAL_ID__` (a chat model) and `__SFTP_CREDENTIAL_ID__` (n8n's SFTP credential for a
+  source system's outbox); `setup.mjs` substitutes them in memory, never on disk,
   and creates the credentials they name with local defaults (a random signing secret, the e2e's
-  stand-in model).
+  stand-in model, the local Akeneo's SFTP outbox).
 - **To add one:** build and test it in Docker n8n, export it, strip `id`, `versionId`, `shared`,
   `creatorId`, `projectId`, `workflowId` and any real credential ID, put in the placeholder, then
   commit it.
