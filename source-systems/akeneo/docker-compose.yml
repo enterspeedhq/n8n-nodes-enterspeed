@@ -1,0 +1,108 @@
+# A local Akeneo PIM Community Edition that writes a complete product export
+# on a schedule, for testing scheduled-export workflows. See README.md.
+#
+# Headless: the PIM's web UI isn't built (its front-end build alone takes
+# several GB and many minutes); products are changed through the REST API.
+
+name: akeneo-export
+
+x-pim: &pim
+  # The PHP image Akeneo's own docker-compose.yml uses for v2026.5, pinned by
+  # digest because Akeneo moves the 8.3 tag.
+  image: akeneo/pim-php-dev:8.3@sha256:b25930a43f76f6e92c285d26ca4f3d9427856b6f3a40c76f9d3f22d2bb8cf1c6
+  user: www-data
+  working_dir: /srv/pim
+  init: true
+  environment:
+    APP_ENV: prod
+    EXPORT_INTERVAL_MINUTES: ${EXPORT_INTERVAL_MINUTES:-5}
+    COMPOSER_HOME: /var/www/.composer
+  volumes:
+    - pim_app:/srv/pim
+    - composer_cache:/var/www/.composer
+    - exports:/exports
+    - ./docker:/opt/akeneo-export:ro
+  depends_on:
+    volume-init:
+      condition: service_completed_successfully
+    mysql:
+      condition: service_healthy
+    elasticsearch:
+      condition: service_healthy
+
+services:
+  # Named volumes start out owned by root; the PIM runs as www-data (1000).
+  volume-init:
+    image: akeneo/pim-php-dev:8.3@sha256:b25930a43f76f6e92c285d26ca4f3d9427856b6f3a40c76f9d3f22d2bb8cf1c6
+    user: root
+    command: chown 1000:1000 /srv/pim /var/www/.composer /exports
+    volumes:
+      - pim_app:/srv/pim
+      - composer_cache:/var/www/.composer
+      - exports:/exports
+
+  # Installs the PIM on first start, then runs the full export every
+  # EXPORT_INTERVAL_MINUTES. Akeneo CE has no scheduler of its own, so this
+  # loop is the schedule.
+  scheduler:
+    <<: *pim
+    command: /opt/akeneo-export/scheduler.sh
+
+  # The PIM's REST API (and nothing else), for changing and removing products.
+  api:
+    <<: *pim
+    command: /opt/akeneo-export/api.sh
+    ports:
+      # Loopback only: it answers to the demo admin login.
+      - '127.0.0.1:${AKENEO_API_PORT:-8080}:8080'
+
+  # Where n8n fetches the export: completed files appear in /data/outbox.
+  sftp:
+    image: atmoz/sftp:alpine@sha256:c5fb9e4beb8b7054a4c0b65c5e11df47cc20da95ad6002e88aecff62bab06372
+    # user:password:uid:gid. uid 1000 is www-data in the PIM image, so the
+    # exports the PIM writes and the files n8n moves have one owner.
+    command: '${SFTP_USER:-akeneo}:${SFTP_PASSWORD:-akeneo-local}:1000:1000'
+    # On every interface, because a Docker n8n reaches it through
+    # host.docker.internal (the bridge gateway), not loopback.
+    ports:
+      - '${SFTP_PORT:-2222}:22'
+    volumes:
+      - exports:/home/${SFTP_USER:-akeneo}/data
+
+  mysql:
+    image: mysql:8.4.9
+    command: --log_bin_trust_function_creators=1
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: akeneo_pim
+      MYSQL_USER: akeneo_pim
+      MYSQL_PASSWORD: akeneo_pim
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', 'localhost', '-proot']
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    environment:
+      ES_JAVA_OPTS: '-Xms${ES_HEAP:-1g} -Xmx${ES_HEAP:-1g}'
+      discovery.type: single-node
+      xpack.security.enabled: 'false'
+      indices.id_field_data.enabled: 'true'
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow\&timeout=5s']
+      interval: 5s
+      timeout: 10s
+      retries: 60
+
+volumes:
+  pim_app:
+  composer_cache:
+  exports:
+  mysql_data:
+  es_data:
