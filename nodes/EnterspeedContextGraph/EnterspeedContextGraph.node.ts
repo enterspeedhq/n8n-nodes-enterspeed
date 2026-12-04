@@ -3,6 +3,7 @@ import { NodeConnectionTypes } from 'n8n-workflow';
 import { router } from './actions/router';
 import * as artifact from './actions/artifact';
 import * as entity from './actions/entity';
+import * as feed from './actions/feed';
 import * as shape from './actions/shape';
 import * as index from './actions/index/index';
 import * as representation from './actions/representation';
@@ -17,6 +18,7 @@ const resourceSelector: INodeProperties = {
 	options: [
 		{ name: 'Artifact', value: 'artifact' },
 		{ name: 'Entity', value: 'entity' },
+		{ name: 'Feed', value: 'feed' },
 		{ name: 'Index', value: 'index' },
 		{ name: 'Representation', value: 'representation' },
 		{ name: 'Schema', value: 'schema' },
@@ -43,6 +45,8 @@ const resourceSelector: INodeProperties = {
  *  - Representation (Delivery) : read the representation served for a route,
  *                       one request per item
  *  - Schema (Delivery) : read the manifest's schema document, once per run
+ *  - Feed (Delivery)  : read a feed's file only when it changed since the
+ *                       file last marked applied, and mark a file applied
  *
  * Each resource's properties and execute logic live under ./actions/<resource>;
  * execute() below just delegates to ./actions/router.
@@ -70,7 +74,7 @@ export class EnterspeedContextGraph implements INodeType {
 				primaryDocumentation: [{ url: 'https://docs.enterspeed.com' }],
 			},
 		},
-		properties: [resourceSelector, ...artifact.description, ...entity.description, ...shape.description, ...index.description, ...representation.description, ...schema.description],
+		properties: [resourceSelector, ...artifact.description, ...entity.description, ...feed.description, ...shape.description, ...index.description, ...representation.description, ...schema.description],
 	};
 
 	methods = {

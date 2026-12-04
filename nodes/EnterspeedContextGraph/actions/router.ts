@@ -1,6 +1,7 @@
 import type { IExecuteFunctions, INodeExecutionData } from 'n8n-workflow';
 import * as artifact from './artifact';
 import * as entity from './entity';
+import * as feed from './feed';
 import * as shape from './shape';
 import * as index from './index/index';
 import * as representation from './representation';
@@ -19,6 +20,7 @@ interface OperationHandler {
 const resources: Record<string, { operations: Record<string, OperationHandler> }> = {
 	artifact,
 	entity,
+	feed,
 	shape,
 	index,
 	representation,
