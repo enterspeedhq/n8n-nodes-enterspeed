@@ -52,13 +52,15 @@ category.
 
 | Path on SFTP | What's there |
 |---|---|
-| `/data/outbox/products-<UTC time>.csv` | Each completed export, e.g. `products-20261204T123645Z.csv`. Names sort by time; every file is complete, so only the newest matters. |
+| `/data/outbox/products-<UTC time>-<rows>rows.csv` | Each completed export, e.g. `products-20261204T123645Z-1236rows.csv`: when the export started and how many products it wrote. Names sort by time; every file is complete, so only the newest matters. |
 | `/data/processed/` | Empty, for the workflow to move fetched files into. |
 | `/data/.staging/` | Exports being written. Never fetch from here. |
 
 Akeneo writes each export into `/data/.staging`. Only a run that ends cleanly with a non-empty file
 is moved into `/data/outbox`, in one rename, so a failed or half-written export never appears
-there. A run that fails leaves the outbox as it was (its partial file, if any, stays in
+there. Before the rename the export's rows are counted the way a CSV reader counts them (a quoted
+cell can hold a line break) and the count goes into the name, so the file carries both facts a
+Context Graph upload needs: *As Of* (the start time) and *Row Count*. A run that fails leaves the outbox as it was (its partial file, if any, stays in
 `.staging`), and an export with no products at all is never published, since it would read as
 every product deleted.
 
@@ -79,7 +81,8 @@ Use n8n's FTP node with the SFTP protocol:
 
 A scheduled workflow lists `/data/outbox`, stops when it is empty, downloads the newest file,
 uploads it, and renames every file it saw into `/data/processed/` so the next run only sees new
-exports.
+exports. The repo's `Context-Graph-Scheduled-Export-SFTP.json` template does exactly that, reading
+*As Of* and *Row Count* from the file name.
 
 ## What the export contains
 
@@ -113,7 +116,8 @@ export:
 1. An export that fails (a job that doesn't exist) leaves the outbox unchanged.
 2. It renames one product and deletes another through the REST API, waits for the next scheduled
    export (up to one interval plus 3 minutes), and checks it is non-empty, has the expected header
-   columns, has one product fewer, shows the new name and no longer has the deleted product.
+   columns, has the row count its name says, has one product fewer, shows the new name and no
+   longer has the deleted product.
 
 It changes the demo catalogue each time it runs. For a quicker run, set
 `EXPORT_INTERVAL_MINUTES=1` in `.env` and run `./scripts/up.sh` again first.

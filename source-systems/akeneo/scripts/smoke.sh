@@ -9,8 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 in_scheduler() { docker compose exec -T scheduler "$@"; }
-newest() { in_scheduler sh -c 'ls /exports/outbox/*.csv 2>/dev/null | tail -n 1'; }
-count() { in_scheduler sh -c 'ls /exports/outbox/*.csv 2>/dev/null | wc -l'; }
+newest() { in_scheduler sh -c 'ls /exports/outbox/products-*rows.csv 2>/dev/null | tail -n 1'; }
+count() { in_scheduler sh -c 'ls /exports/outbox/products-*rows.csv 2>/dev/null | wc -l'; }
 inspect() { in_scheduler php /opt/akeneo-export/inspect-export.php "$@"; }
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 
@@ -32,7 +32,7 @@ if failed=$(in_scheduler env EXPORT_JOB=smoke_no_such_job /opt/akeneo-export/exp
 fi
 run_id=$(sed -n 's/^export \([0-9TZ]*\): started$/\1/p' <<<"$failed")
 [ -n "$run_id" ] || fail "the failed export printed no run id: $failed"
-in_scheduler test ! -e "/exports/outbox/products-$run_id.csv" || fail "a failed export was published"
+in_scheduler sh -c "! ls /exports/outbox/products-$run_id-*rows.csv" >/dev/null 2>&1 || fail "a failed export was published"
 echo "ok: a failed export ($run_id) published nothing"
 
 # 2. Change the catalogue, then wait for the scheduler's next export.
@@ -54,7 +54,7 @@ latest=
 while :; do
 	latest=$(newest)
 	name=${latest##*/products-}
-	[[ ${name%.csv} > $changed_at ]] && break
+	[[ ${name%%-*} > $changed_at ]] && break
 	[ $SECONDS -lt $deadline ] || fail "no scheduled export within $((interval + 3)) minutes"
 	sleep 10
 done
@@ -63,6 +63,8 @@ summary=$(inspect "$latest" summary)
 [[ $summary == rows=* ]] || fail "${latest#/exports/}: $summary"
 rows=${summary#rows=}
 [ "$rows" -gt 0 ] || fail "${latest#/exports/} has no products"
+named_rows=${latest##*-}
+[ "${named_rows%rows.csv}" = "$rows" ] || fail "${latest#/exports/} names ${named_rows%rows.csv} rows but holds $rows"
 [ "$rows" -eq $((baseline_rows - 1)) ] || fail "expected $((baseline_rows - 1)) products, got $rows"
 [ "$(inspect "$latest" name "$renamed")" = "$new_name" ] || fail "$renamed doesn't have its new name"
 [ "$(inspect "$latest" name "$deleted")" = "ABSENT" ] || fail "$deleted is still in the export"
