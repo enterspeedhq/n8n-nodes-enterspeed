@@ -17,5 +17,18 @@ services:
       - n8n_data:/home/node/.n8n
       - ./dist:/home/node/.n8n/custom/n8n-nodes-enterspeed
 
+  # The e2e's stand-in for a source system's SFTP outbox (the scheduled-export
+  # template's fetch step), with the same port, user and folders as the local
+  # Akeneo in source-systems/akeneo, so one credential reaches either. Only
+  # with `--profile e2e`: it takes port 2222, as the local Akeneo does.
+  sftp:
+    profiles: [e2e]
+    image: atmoz/sftp:alpine@sha256:c5fb9e4beb8b7054a4c0b65c5e11df47cc20da95ad6002e88aecff62bab06372
+    command: 'akeneo:akeneo-local'
+    ports:
+      - "2222:22"
+    volumes:
+      - ./e2e/sftp:/home/akeneo/data
+
 volumes:
   n8n_data:

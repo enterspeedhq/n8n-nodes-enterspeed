@@ -154,6 +154,22 @@ Read what became of an upload, with the Ingest API Key. The node doesn't wait fo
 - **Get Lines** outputs each record of one artifact that didn't land (refused, failed or unparseable) as its own item, `{ number, outcome, type, id, reason }` as returned. *Return All* follows `nextAfter` to the end; otherwise it stops at *Limit*. The Context Graph pages 1,000 at a time; that isn't a setting. An artifact not committed yet has no lines and outputs nothing.
 - **Errors:** an *Artifact ID* that isn't a GUID fails the item before anything is sent. An unknown source or artifact fails the item as *not-found*, an invalid state or cursor as *invalid-listing*, a missing or rejected key as `401`, a key without write scope, or one whose scope leaves the source out, as `403`. A `403` without a reason also names the other cause on a deployed Context Graph: an Ingest URL that doesn't admit n8n's address. With *Continue On Fail* it comes out as `{ source, id?, error, description? }`.
 
+### A scheduled export over SFTP (template)
+
+The [scheduled export over SFTP](workflows/templates/Context-Graph-Scheduled-Export-SFTP.json) template is the whole loop for a source system that drops a complete export file into an SFTP folder on a schedule, such as a PIM's CSV export: every run takes the newest export, uploads it as it is with Artifact › Upload and reads the result back with Index › Query. It uses stock n8n nodes and the Context Graph node only: no Code node, no parsing, no mapping.
+
+- **Credentials.** *Source system SFTP* (n8n's SFTP credential: host, port, user, password or private key) and *Enterspeed Context Graph account*. Imported into a fresh n8n, it runs once both are filled in.
+- **The source system.** Locally, `source-systems/akeneo` runs Akeneo PIM with exactly this outbox: host `host.docker.internal` from the repo's Docker n8n, port `2222`, user `akeneo`, its local test password. Each export is published as `/data/outbox/products-<start time>-<rows>rows.csv`, so the name carries the two facts an upload needs.
+- **Fetch.** *List the outbox* lists `/data/outbox`, *Only exports* keeps the files named that way, and the newest by name is downloaded. *The export's facts* reads *As Of* (when the export started) and *Row Count* (the products it wrote) from that name.
+- **No new export.** An outbox with no export in it ends the run after the listing, successfully, with nothing uploaded or moved.
+- **Upload, then move.** *Move to processed* waits for the upload: only once Artifact › Upload has reserved, uploaded and committed the export does every export the run listed move to `/data/processed`, so the next run sees only new ones. The older exports are moved without being uploaded, since each export is complete and the newest supersedes them. A failed upload (Ingest unreachable, a key it rejects, a refusal) fails the run before anything moves, and the next scheduled run tries again with whatever is newest then.
+- **After the commit.** The run reads the upload's status until it is drained, then reads the products back from `PimProductIndex`. A line the graph refused or couldn't parse stops the run with the graph's reason; the files have already moved, as the export was taken and the next one replaces it.
+- **The schedule.** Every 5 minutes, the local Akeneo's default interval. Set the Schedule Trigger to your source's export schedule; a run between exports finds nothing and ends.
+- **The graph.** The upload goes to the `pim` source, which must be a snapshot source with a field map (`idColumn` `sku` here). The e2e dev-server declares it, with `PimProductIndex` over it (`e2e/schema.mjs`).
+- **Another source system.** Change only the fetch: anything that outputs the export file in `data` with its `asOf` and `rowCount`, plus the folders in *Move to processed* (or replace that step with however your source marks an export as taken).
+
+CI runs it in Docker n8n against the dev-server and a stand-in SFTP server (CONTRIBUTING.md): a failed upload leaves both exports in the outbox, the next run uploads the newest and moves both, and an empty outbox stops the run before the upload.
+
 ### Entity › Push and Push Many
 
 Both send records as they change, to the Context Graph as they are:
