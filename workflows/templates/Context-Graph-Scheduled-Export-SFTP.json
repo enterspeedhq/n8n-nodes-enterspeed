@@ -1,0 +1,656 @@
+{
+  "name": "Context Graph · Scheduled export over SFTP (upload the newest, read it back)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "protocol": "sftp",
+        "operation": "list",
+        "path": "/data/outbox"
+      },
+      "name": "List the outbox",
+      "type": "n8n-nodes-base.ftp",
+      "typeVersion": 1,
+      "position": [
+        220,
+        100
+      ],
+      "credentials": {
+        "sftp": {
+          "id": "__SFTP_CREDENTIAL_ID__",
+          "name": "Source system SFTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1b6e0a2-5d3f-4e71-9a84-13882000a001",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "-",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "c1b6e0a2-5d3f-4e71-9a84-13882000a002",
+              "leftValue": "={{ $json.name }}",
+              "rightValue": "^products-\\d{8}T\\d{6}Z-\\d+rows\\.csv$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Only exports",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "sortFieldsUi": {
+          "sortField": [
+            {
+              "fieldName": "name",
+              "order": "descending"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Newest first",
+      "type": "n8n-nodes-base.sort",
+      "typeVersion": 1,
+      "position": [
+        660,
+        100
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Only the newest",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        880,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d2c7f1b3-6e40-4f82-8b95-13882000b001",
+              "name": "file",
+              "value": "={{ $json.name }}",
+              "type": "string"
+            },
+            {
+              "id": "d2c7f1b3-6e40-4f82-8b95-13882000b002",
+              "name": "asOf",
+              "value": "={{ $json.name.replace(/^products-(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})Z-.*$/, '$1-$2-$3T$4:$5:$6Z') }}",
+              "type": "string"
+            },
+            {
+              "id": "d2c7f1b3-6e40-4f82-8b95-13882000b003",
+              "name": "rowCount",
+              "value": "={{ Number($json.name.match(/-(\\d+)rows\\.csv$/)[1]) }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "The export's facts",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1100,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "protocol": "sftp",
+        "path": "=/data/outbox/{{ $json.file }}",
+        "binaryPropertyName": "data"
+      },
+      "name": "Download the export",
+      "type": "n8n-nodes-base.ftp",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        100
+      ],
+      "credentials": {
+        "sftp": {
+          "id": "__SFTP_CREDENTIAL_ID__",
+          "name": "Source system SFTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "artifact",
+        "operation": "upload",
+        "sourceAlias": "pim",
+        "binaryPropertyName": "data",
+        "contentType": "csv",
+        "asOf": "={{ $('The export\\'s facts').item.json.asOf }}",
+        "rowCount": "={{ $('The export\\'s facts').item.json.rowCount }}"
+      },
+      "name": "Upload the export",
+      "type": "CUSTOM.enterspeedContextGraph",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        100
+      ],
+      "credentials": {
+        "enterspeedContextGraphApi": {
+          "id": "__ENTERSPEED_CONTEXT_GRAPH_CREDENTIAL_ID__",
+          "name": "Enterspeed Context Graph account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "chooseBranch"
+      },
+      "name": "Wait for the upload",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1760,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "protocol": "sftp",
+        "operation": "rename",
+        "oldPath": "=/data/outbox/{{ $json.name }}",
+        "newPath": "=/data/processed/{{ $json.name }}",
+        "options": {}
+      },
+      "name": "Move to processed",
+      "type": "n8n-nodes-base.ftp",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        -140
+      ],
+      "credentials": {
+        "sftp": {
+          "id": "__SFTP_CREDENTIAL_ID__",
+          "name": "Source system SFTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "artifact",
+        "operation": "get",
+        "sourceAlias": "pim",
+        "artifactId": "={{ $json.id }}"
+      },
+      "name": "Read the upload's status",
+      "type": "CUSTOM.enterspeedContextGraph",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        100
+      ],
+      "credentials": {
+        "enterspeedContextGraphApi": {
+          "id": "__ENTERSPEED_CONTEXT_GRAPH_CREDENTIAL_ID__",
+          "name": "Enterspeed Context Graph account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "3f1c2a52-7d0b-4e59-9a31-6a2f0d6c8b11",
+              "leftValue": "={{ $json.state }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "drained"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Drained?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1980,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "8c4e1d27-5b6a-4f03-8e92-1d7a3b5c9f20",
+              "leftValue": "={{ ['committed', 'draining'].includes($json.state) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Still draining?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1980,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 60
+      },
+      "name": "Wait a minute",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2200,
+        260
+      ],
+      "webhookId": "5e8a1c3d-2f4b-4a6e-9c71-13882000c001"
+    },
+    {
+      "parameters": {
+        "errorMessage": "=The upload didn't drain: it is {{ $json.state }}{{ $json.failureReason ? ' (' + $json.failureReason + ')' : '' }}."
+      },
+      "name": "Stop: the upload didn't drain",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "a2d9e4b3-6c18-4f7e-9b05-4e3c8a1f7d62",
+              "leftValue": "={{ $json.drain.result.refused + $json.drain.result.failed + $json.drain.result.unparseable }}",
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              },
+              "rightValue": 0
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Every line landed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "index",
+        "operation": "query",
+        "queryFrom": "json",
+        "query": "{ \"id\": \"products\", \"index\": \"PimProductIndex\", \"limit\": 100 }"
+      },
+      "name": "Read it back",
+      "type": "CUSTOM.enterspeedContextGraph",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        0
+      ],
+      "credentials": {
+        "enterspeedContextGraphApi": {
+          "id": "__ENTERSPEED_CONTEXT_GRAPH_CREDENTIAL_ID__",
+          "name": "Enterspeed Context Graph account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "artifact",
+        "operation": "getLines",
+        "sourceAlias": "pim",
+        "artifactId": "={{ $json.id }}",
+        "limit": 10
+      },
+      "name": "The lines that didn't land",
+      "type": "CUSTOM.enterspeedContextGraph",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        200
+      ],
+      "credentials": {
+        "enterspeedContextGraphApi": {
+          "id": "__ENTERSPEED_CONTEXT_GRAPH_CREDENTIAL_ID__",
+          "name": "Enterspeed Context Graph account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "errorMessage": "=Line {{ $json.number }} of the export didn't land ({{ $json.outcome }}): {{ $json.reason }}"
+      },
+      "name": "Stop: a line didn't land",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## A scheduled export over SFTP, uploaded and read back\nA source system that drops a **complete export file** on a schedule, here a PIM writing CSV to an SFTP folder: every run takes the newest export, uploads it **as it is** and reads the result back out. No parsing, no mapping, no diffing: the graph works out what changed.\n\n- **Fetch** (*List the outbox* to *Download the export*) is the only part that knows the source system. It lists `/data/outbox`, keeps the export files, takes the newest by name and reads its facts from the name, `products-<start time>-<rows>rows.csv`: *As Of* is when the export started, *Row Count* how many products it wrote. An empty outbox ends the run here, before anything is uploaded.\n- **Upload** sends the CSV to the `pim` source, keyed by the source's field map (its `sku` column).\n- **Move to processed** runs only once the upload is committed: every export the run listed goes to `/data/processed`, so the next run sees only new ones. A failed upload stops the run first and leaves them all in the outbox for the next run. Each export is complete, so the older ones are moved, not uploaded.\n- **Read the upload's status** waits for the drain, and **Read it back** queries `PimProductIndex`. A line the graph refused or couldn't parse stops the run with the graph's reason (the files are already moved: the export was taken, and a newer one follows).",
+        "height": 620,
+        "width": 700
+      },
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -660
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Before you run it\n- **Source system SFTP**: n8n's SFTP credential for the outbox. Locally, `source-systems/akeneo` in this repo runs Akeneo PIM with exactly this outbox (`./scripts/up.sh`): host `host.docker.internal`, port 2222, user `akeneo`, its local test password.\n- **Enterspeed Context Graph account**: a dev-server with the `pim` source (`npm install` then `npm run serve` in this repo's `e2e` folder, Node 26) or a deployed Context Graph. CI runs this workflow on every pull request against the dev-server and a stand-in SFTP server.\n- **The schedule**: every 5 minutes, the local Akeneo's interval. Set it to your source's export schedule. A run that finds no new export ends without doing anything. Keep the interval longer than an upload takes to drain, so runs don't overlap.\n- **Another source system**: only the source-system nodes change: the fetch (*List the outbox* to *Download the export*), which must output the file in `data` with its `asOf` and `rowCount`, and how the export is marked as taken (*Only exports* feeding *Move to processed*). Against a deployed graph, `pim` must be a snapshot source with a field map.",
+        "height": 300,
+        "width": 700,
+        "color": 7
+      },
+      "name": "Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "List the outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List the outbox": {
+      "main": [
+        [
+          {
+            "node": "Only exports",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only exports": {
+      "main": [
+        [
+          {
+            "node": "Newest first",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait for the upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Newest first": {
+      "main": [
+        [
+          {
+            "node": "Only the newest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Only the newest": {
+      "main": [
+        [
+          {
+            "node": "The export's facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "The export's facts": {
+      "main": [
+        [
+          {
+            "node": "Download the export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download the export": {
+      "main": [
+        [
+          {
+            "node": "Upload the export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload the export": {
+      "main": [
+        [
+          {
+            "node": "Wait for the upload",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Read the upload's status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for the upload": {
+      "main": [
+        [
+          {
+            "node": "Move to processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the upload's status": {
+      "main": [
+        [
+          {
+            "node": "Drained?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drained?": {
+      "main": [
+        [
+          {
+            "node": "Every line landed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Still draining?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still draining?": {
+      "main": [
+        [
+          {
+            "node": "Wait a minute",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: the upload didn't drain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait a minute": {
+      "main": [
+        [
+          {
+            "node": "Read the upload's status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every line landed?": {
+      "main": [
+        [
+          {
+            "node": "Read it back",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "The lines that didn't land",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "The lines that didn't land": {
+      "main": [
+        [
+          {
+            "node": "Stop: a line didn't land",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

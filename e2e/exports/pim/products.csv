@@ -1,0 +1,4 @@
+uuid,sku,categories,enabled,family,parent,groups,name
+0b9f6a4e-1c2d-4e3f-8a5b-000000000001,p-1,"shoes,running",1,shoes,,,Trail Runner
+0b9f6a4e-1c2d-4e3f-8a5b-000000000002,p-2,"shoes,running",1,shoes,,,Road Racer
+0b9f6a4e-1c2d-4e3f-8a5b-000000000003,p-3,shoes,1,shoes,,,Court Classic

@@ -15,6 +15,10 @@
 //   :5500  the "source system": the export the round-trip template fetches.
 //   :5600  a stand-in chat model (OpenAI's chat completions), so the enrichment
 //          template runs without calling a real model.
+// The scheduled-export template fetches from an SFTP outbox: the compose file's
+// `sftp` service (`docker compose --profile e2e up -d`), on :2222, serving
+// e2e/sftp. This script puts the exports in e2e/sftp/outbox and reads what the
+// run left in e2e/sftp/outbox and e2e/sftp/processed.
 // The dev-server itself listens on loopback only, with an empty graph each run.
 // Its outbound webhook goes to a relay on loopback (:5203), which passes a
 // delivery on to the enrichment template's trigger only while a case listens,
@@ -44,7 +48,7 @@
 
 import { createDevServer } from '@enterspeed/dev-server';
 import { execSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -77,6 +81,9 @@ if (!SERVE && INGEST_KEY === DELIVERY_KEY) {
 const ROUND_TRIP = 'Context Graph · Round trip (upload an export, read it back)';
 const DELIVERY = 'Context Graph · E2E delivery reads';
 const ENRICH = 'Context Graph · Enrich changed products into their own source';
+const SCHEDULED = 'Context Graph · Scheduled export over SFTP (upload the newest, read it back)';
+const OUTBOX = join(HERE, 'sftp', 'outbox');
+const PROCESSED = join(HERE, 'sftp', 'processed');
 // The enrichment template's trigger: its production URL, live once the workflow is published.
 const ENRICH_WEBHOOK = `${N8N_URL}/webhook/0f6c2d4e-8a1b-4c3d-9e5f-000000014248/webhook`;
 
@@ -522,7 +529,79 @@ async function runCases() {
 	check(run.status === 'error', `the run fails (status ${run.status})`);
 	check(run.error?.includes("doesn't accept requests from this n8n's address"), `the run's error names the address as well as the key's scope (${run.error})`);
 
+	await runScheduledExportCases();
 	await runEnrichmentCases();
+}
+
+// --- The scheduled-export template ---------------------------------------------
+
+/** An export's time as the PIM names it (20261204T131324Z) and as the template's As Of reads it. */
+// Function declarations, not consts: the cases run before the module reaches this point.
+function stamp(date) {
+	return date.toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
+}
+function isoSeconds(date) {
+	return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+function csvIn(folder) {
+	return existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith('.csv')) : [];
+}
+
+async function runScheduledExportCases() {
+	// The SFTP server runs as its own user and moves files between these folders.
+	for (const folder of [OUTBOX, PROCESSED]) {
+		mkdirSync(folder, { recursive: true });
+		chmodSync(folder, 0o777);
+	}
+	// Two exports in the PIM's layout: an older one with two products, and the
+	// newest with all three. Named by this run's clock, so they sort after any a
+	// local run left behind.
+	const rows = readFileSync(join(HERE, 'exports', 'pim', 'products.csv'), 'utf-8').trimEnd().split('\n');
+	const now = new Date();
+	const older = `products-${stamp(new Date(now.getTime() - 60_000))}-2rows.csv`;
+	const newest = `products-${stamp(now)}-3rows.csv`;
+	writeFileSync(join(OUTBOX, older), `${rows.slice(0, 3).join('\n')}\n`, { mode: 0o644 });
+	writeFileSync(join(OUTBOX, newest), `${rows.join('\n')}\n`, { mode: 0o644 });
+	const skus = rows.slice(1).map((row) => row.split(',')[1]).sort();
+
+	// 1. The upload fails: the run stops, and every export stays in the outbox.
+	console.log('\n[scheduled export] the upload fails');
+	forbidIngest = true;
+	let run;
+	try {
+		run = await runWorkflow(SCHEDULED);
+	} finally {
+		forbidIngest = false;
+	}
+	check(run.status === 'error', `the run fails (status ${run.status}${run.error ? `: ${run.error}` : ''})`);
+	const [tried] = output(run, "The export's facts") ?? [];
+	check(tried?.file === newest, `it took the newest export (${tried?.file})`);
+	check(output(run, 'Move to processed') === null, 'nothing is moved');
+	check(csvIn(OUTBOX).includes(older) && csvIn(OUTBOX).includes(newest), `both exports are still in the outbox (${csvIn(OUTBOX).join(', ')})`);
+
+	// 2. The next run uploads the newest export, reads it back and moves both.
+	console.log('\n[scheduled export] the next run');
+	run = await runWorkflow(SCHEDULED);
+	check(run.status === 'success', `the run succeeds (status ${run.status}${run.error ? `: ${run.error}` : ''})`);
+	const [facts] = output(run, "The export's facts") ?? [];
+	check(facts?.file === newest && facts.asOf === isoSeconds(now) && facts.rowCount === 3, `it takes the newest export's facts from its name (${JSON.stringify(facts)})`);
+	const [upload] = output(run, 'Upload the export') ?? [];
+	check(upload?.state === 'drained' && upload.drain?.result?.applied === 3, `the upload is drained with every row applied (${upload?.state}, ${upload?.drain?.result?.applied})`);
+	check(upload.drain.recordsPresented === upload.rowCount, `the row count matches the rows the graph read (${upload.drain.recordsPresented}/${upload.rowCount})`);
+	const [readBack] = output(run, 'Read it back') ?? [];
+	const ids = (readBack?.items ?? []).map((item) => item.$rawId).sort();
+	check(JSON.stringify(ids) === JSON.stringify(skus), `the read-out returns the newest export's products, keyed by sku (${ids.join(', ')})`);
+	check(!csvIn(OUTBOX).includes(older) && !csvIn(OUTBOX).includes(newest), `the outbox no longer has either export (${csvIn(OUTBOX).join(', ') || 'none left'})`);
+	check(csvIn(PROCESSED).includes(older) && csvIn(PROCESSED).includes(newest), 'both are in processed');
+
+	// 3. Nothing new in the outbox: the run ends before it uploads anything.
+	console.log('\n[scheduled export] an empty outbox');
+	const processedBefore = csvIn(PROCESSED).length;
+	run = await runWorkflow(SCHEDULED);
+	check(run.status === 'success', `the run succeeds (status ${run.status}${run.error ? `: ${run.error}` : ''})`);
+	check((output(run, 'Only exports', 0) ?? []).length === 0, 'it finds no export');
+	check(output(run, 'Download the export') === null && output(run, 'Upload the export') === null, 'nothing is downloaded or uploaded');
+	check(csvIn(PROCESSED).length === processedBefore, 'and nothing is moved');
 }
 
 // --- The enrichment template ---------------------------------------------------

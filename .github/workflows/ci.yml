@@ -86,11 +86,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      # With the e2e profile: also the stand-in SFTP outbox the scheduled-export
+      # template fetches from.
       - name: Start n8n
         env:
           N8N_ENCRYPTION_KEY: ${{ secrets.N8N_ENCRYPTION_KEY }}
         run: |
-          docker compose up -d
+          docker compose --profile e2e up -d
           timeout 120 bash -c 'until curl -sf http://localhost:5678/healthz; do sleep 2; done'
 
       - name: Create credential and import workflows
@@ -140,6 +142,9 @@ jobs:
       # export and reads it back, a malformed line must fail the run with the
       # graph's reason, Delivery's 304 and 503 go through n8n's real errors, and
       # a rejected key or an unlisted address fails the run with a clear message.
+      # The scheduled-export template takes the newest of two CSV exports from
+      # the SFTP outbox, keeps them there when the upload fails, moves them once
+      # it succeeds, and stops at an empty outbox.
       # Then the enrichment template runs from the dev-server's signed webhook,
       # with a stand-in chat model (no real model, no key).
       - name: Context Graph end to end
@@ -152,4 +157,4 @@ jobs:
 
       - name: Stop n8n
         if: always()
-        run: docker compose down
+        run: docker compose --profile e2e down
