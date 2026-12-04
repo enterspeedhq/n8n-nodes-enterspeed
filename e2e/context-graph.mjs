@@ -536,9 +536,16 @@ async function runCases() {
 // --- The scheduled-export template ---------------------------------------------
 
 /** An export's time as the PIM names it (20261204T131324Z) and as the template's As Of reads it. */
-const stamp = (date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
-const isoSeconds = (date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z');
-const csvIn = (folder) => (existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith('.csv')) : []);
+// Function declarations, not consts: the cases run before the module reaches this point.
+function stamp(date) {
+	return date.toISOString().replace(/\.\d{3}Z$/, 'Z').replace(/[-:]/g, '');
+}
+function isoSeconds(date) {
+	return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+function csvIn(folder) {
+	return existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith('.csv')) : [];
+}
 
 async function runScheduledExportCases() {
 	// The SFTP server runs as its own user and moves files between these folders.
