@@ -15,7 +15,7 @@ import { checkWebhookCredential } from './webhookTrigger/signature';
 
 /**
  * Enterspeed Context Graph Trigger: starts a workflow when the Context Graph
- * delivers an outbound envelope (a model commit changed some entries).
+ * delivers an outbound envelope (content changed; one delivery may carry several commits).
  *
  * Registration is manual: the node's production URL is registered as a
  * webhook subscription, whose signing secret goes in the node's own
