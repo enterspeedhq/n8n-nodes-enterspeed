@@ -2,21 +2,9 @@
 
 ## Changed files
 
-- `AGENTS.md`
-- `source-systems/akeneo/.env.example`
 - `source-systems/akeneo/README.md`
-- `source-systems/akeneo/docker-compose.yml`
-- `source-systems/akeneo/docker/api.sh`
 - `source-systems/akeneo/docker/export.sh`
-- `source-systems/akeneo/docker/inspect-export.php`
-- `source-systems/akeneo/docker/install.sh`
-- `source-systems/akeneo/docker/product.sh`
-- `source-systems/akeneo/docker/scheduler.sh`
-- `source-systems/akeneo/scripts/down.sh`
-- `source-systems/akeneo/scripts/export-now.sh`
-- `source-systems/akeneo/scripts/product.sh`
 - `source-systems/akeneo/scripts/smoke.sh`
-- `source-systems/akeneo/scripts/up.sh`
 
 ## Observations
 
