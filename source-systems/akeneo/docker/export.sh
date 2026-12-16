@@ -1,0 +1,37 @@
+#!/bin/sh
+# One complete product export. Akeneo writes into /exports/.staging; only a
+# run that exits cleanly with a non-empty file is moved into /exports/outbox,
+# in one rename, so a failed or half-written export never appears there.
+set -eu
+
+JOB=${EXPORT_JOB:-enterspeed_full_product_export}
+RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
+STAGING=/exports/.staging/products-$RUN_ID-$$.csv
+TARGET=/exports/outbox/products-$RUN_ID.csv
+KEEP=${EXPORT_KEEP:-10}
+
+# A stack left running publishes an export every interval: keep only the
+# newest $KEEP in the outbox, and drop the partial files failed runs left in
+# staging (older than an hour, so a run still writing keeps its own).
+ls /exports/outbox/products-*.csv 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) |
+	while read -r old; do rm -f "$old"; done
+find /exports/.staging -name 'products-*.csv' -mmin +60 -delete 2>/dev/null || true
+
+cd /srv/pim
+
+echo "export $RUN_ID: started"
+if ! php -d memory_limit=2G bin/console akeneo:batch:job --no-log \
+	-c "{\"storage\":{\"type\":\"local\",\"file_path\":\"$STAGING\"}}" "$JOB"; then
+	echo "export $RUN_ID: failed; nothing published" >&2
+	exit 1
+fi
+
+# Akeneo writes no file when there is nothing to export. An empty export would
+# read downstream as every product deleted, so it is never published.
+if [ ! -s "$STAGING" ]; then
+	echo "export $RUN_ID: no file written; nothing published" >&2
+	exit 1
+fi
+
+mv "$STAGING" "$TARGET"
+echo "export $RUN_ID: published $TARGET"
