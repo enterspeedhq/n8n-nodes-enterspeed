@@ -12,6 +12,8 @@ everything else.
 ## Prerequisites
 
 - Docker with Compose v2.
+- On Windows, Git Bash for the scripts. The repo's `.gitattributes` keeps the files mounted into the
+  containers LF even with `core.autocrlf=true`.
 - About 3 GB of free RAM while it runs: MySQL, Elasticsearch (heap capped at 1 GB, `ES_HEAP`) and
   one PHP process per container.
 - About 3 GB of disk for images (the PHP image is the largest) and 0.5 GB for the installed PIM.
@@ -61,6 +63,10 @@ is moved into `/data/outbox`, in one rename, so a failed or half-written export 
 there. A run that fails leaves the outbox as it was (its partial file, if any, stays in
 `.staging`), and an export with no products at all is never published, since it would read as
 every product deleted.
+
+So a stack left running doesn't fill its volume, each export first removes all but the newest
+`EXPORT_KEEP` (default 10) files from the outbox, and partial files over an hour old from
+`.staging`.
 
 Files are named by the time the export started. While the schedule runs, an `export-now` that
 overlaps a scheduled export can finish first, so a workflow that uploads every file it finds should

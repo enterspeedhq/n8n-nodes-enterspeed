@@ -1,0 +1,5 @@
+# Shell scripts, and everything bind-mounted into a container, keep LF line
+# endings on every checkout. With core.autocrlf=true (Git for Windows' default)
+# they would come out CRLF, and a container can't run `#!/bin/sh\r`.
+*.sh text eol=lf
+source-systems/**/docker/** text eol=lf

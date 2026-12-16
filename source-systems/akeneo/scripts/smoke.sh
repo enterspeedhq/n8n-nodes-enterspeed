@@ -6,6 +6,9 @@
 #      header, shows the new name and no longer has the deleted product.
 # Waits up to one export interval plus three minutes.
 set -euo pipefail
+# Git Bash on Windows rewrites an argument that starts with / into a Windows
+# path; the container paths below must reach docker as written.
+export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 
 in_scheduler() { docker compose exec -T scheduler "$@"; }

@@ -2,6 +2,9 @@
 # Starts the stack. The first start installs Akeneo and its demo catalogue
 # (about 3 minutes plus image pulls); then the first export is published.
 set -euo pipefail
+# Git Bash on Windows rewrites an argument that starts with / into a Windows
+# path; the container paths below must reach docker as written.
+export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 
 docker compose up -d

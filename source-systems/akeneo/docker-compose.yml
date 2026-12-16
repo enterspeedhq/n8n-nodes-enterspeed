@@ -16,6 +16,7 @@ x-pim: &pim
   environment:
     APP_ENV: prod
     EXPORT_INTERVAL_MINUTES: ${EXPORT_INTERVAL_MINUTES:-5}
+    EXPORT_KEEP: ${EXPORT_KEEP:-10}
     COMPOSER_HOME: /var/www/.composer
   volumes:
     - pim_app:/srv/pim

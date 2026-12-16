@@ -8,6 +8,14 @@ JOB=${EXPORT_JOB:-enterspeed_full_product_export}
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 STAGING=/exports/.staging/products-$RUN_ID-$$.csv
 TARGET=/exports/outbox/products-$RUN_ID.csv
+KEEP=${EXPORT_KEEP:-10}
+
+# A stack left running publishes an export every interval: keep only the
+# newest $KEEP in the outbox, and drop the partial files failed runs left in
+# staging (older than an hour, so a run still writing keeps its own).
+ls /exports/outbox/products-*.csv 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) |
+	while read -r old; do rm -f "$old"; done
+find /exports/.staging -name 'products-*.csv' -mmin +60 -delete 2>/dev/null || true
 
 cd /srv/pim
 
