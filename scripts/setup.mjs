@@ -26,6 +26,12 @@
 //   OPENAI_BASE_URL                 (default: http://host.docker.internal:5600/v1,
 //                                   the e2e stand-in chat model; both kept on
 //                                   re-runs unless one of them is set)
+//   SFTP_HOST, SFTP_PORT, SFTP_USER, SFTP_PASSWORD
+//                                   the scheduled-export template's SFTP outbox
+//                                   (default: host.docker.internal, 2222, akeneo,
+//                                   akeneo-local: the local Akeneo in
+//                                   source-systems/akeneo, or the e2e's stand-in;
+//                                   kept on re-runs unless one of them is set)
 //   N8N_WORKFLOW_DIRS               (default: workflows/templates) comma-separated
 //                                   folders to import, relative to the repo root;
 //                                   the e2e job adds e2e/workflows
@@ -166,6 +172,26 @@ if (process.env.OPENAI_API_KEY || process.env.OPENAI_BASE_URL || !openAiCred) {
   });
 }
 
+// The scheduled-export template's SFTP credential. The default is the local
+// Akeneo's outbox (source-systems/akeneo) and its local test password; the e2e's
+// stand-in SFTP server takes the same. Kept as it is on re-runs unless a var is set.
+const sftpCred = existing.find((c) => c.name === 'Source system SFTP' && c.type === 'sftp');
+const sftpCredentialId = sftpCred?.id ?? crypto.randomUUID();
+if (process.env.SFTP_HOST || process.env.SFTP_PORT || process.env.SFTP_USER || process.env.SFTP_PASSWORD || !sftpCred) {
+  console.log(sftpCred ? `Updating SFTP credential (ID: ${sftpCredentialId})...` : 'Creating SFTP credential...');
+  credentials.push({
+    id: sftpCredentialId,
+    name: 'Source system SFTP',
+    type: 'sftp',
+    data: {
+      host: process.env.SFTP_HOST || 'host.docker.internal',
+      port: Number(process.env.SFTP_PORT || 2222),
+      username: process.env.SFTP_USER || 'akeneo',
+      password: process.env.SFTP_PASSWORD || 'akeneo-local',
+    },
+  });
+}
+
 const importResult = execSync(
   `docker exec -i ${CONTAINER} n8n import:credentials --input=/dev/stdin`,
   { input: JSON.stringify(credentials), encoding: 'utf-8' },
@@ -175,6 +201,7 @@ console.log(`Enterspeed credential ready with ID: ${credentialId}`);
 console.log(`Enterspeed Context Graph credential ready with ID: ${contextGraphCredentialId}`);
 console.log(`Enterspeed Context Graph webhook credential ready with ID: ${webhookCredentialId}`);
 console.log(`OpenAI credential ready with ID: ${openAiCredentialId}`);
+console.log(`SFTP credential ready with ID: ${sftpCredentialId}`);
 if (hasContentful) {
   console.log(`Contentful credential ready with ID: ${contentfulCredentialId}`);
 }
@@ -204,7 +231,8 @@ for (const file of templates) {
     .replaceAll('__ENTERSPEED_CREDENTIAL_ID__', credentialId)
     .replaceAll('__ENTERSPEED_CONTEXT_GRAPH_CREDENTIAL_ID__', contextGraphCredentialId)
     .replaceAll('__ENTERSPEED_CONTEXT_GRAPH_WEBHOOK_CREDENTIAL_ID__', webhookCredentialId)
-    .replaceAll('__OPENAI_CREDENTIAL_ID__', openAiCredentialId);
+    .replaceAll('__OPENAI_CREDENTIAL_ID__', openAiCredentialId)
+    .replaceAll('__SFTP_CREDENTIAL_ID__', sftpCredentialId);
 
   if (hasContentful) {
     templateContent = templateContent.replaceAll('__CONTENTFUL_CREDENTIAL_ID__', contentfulCredentialId);

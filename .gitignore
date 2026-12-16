@@ -6,3 +6,5 @@ coverage/
 .env
 .n8n/
 .mcp.json
+# What the e2e puts in its SFTP outbox (e2e/sftp/.gitkeep files keep the folders)
+e2e/sftp/**/*.csv
