@@ -56,9 +56,9 @@
     ]
   },
   "devDependencies": {
-    "@n8n/node-cli": "^1.6.3",
+    "@n8n/node-cli": "1.6.3",
     "@types/node": "^20.19.43",
-    "n8n-workflow": "*",
+    "n8n-workflow": "^2.50.11",
     "prettier": "3.6.2",
     "typescript": "^5.5.4",
     "vitest": "^4.1.9"
